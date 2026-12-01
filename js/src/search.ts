@@ -89,4 +89,4 @@ export async function search(
 
 /** Number of reached nodes */
 export const reachedCount = (r: Reached) =>
-  [...r.minutes.values()].reduce((sum, m) => sum + m.filter((t) => t <= r.limit).length, 0);
+  [...r.minutes.values()].reduce((sum, m) => sum + m.filter((t) => t < Infinity && t <= r.limit).length, 0);

@@ -3,7 +3,7 @@
 道路網を地図タイルに分けた経路タイルと、それを読んで到達圏を計算するライブラリです。到達圏の計算はブラウザでも Cloudflare Workers などのサーバーレス環境でも同じコードで動きます。探索が届いたタイルだけを読むので、広い道路網を全部読み込まずに計算できます。
 
 - `docs/spec.md`: 経路タイルの仕様（PMTiles v3、ズーム 12、節点と移動手段ごとの隣接リスト）
-- `build/`: 道路網から経路タイルを作る Python のスクリプト
+- `build/`: OpenStreetMap の抽出（`.osm.pbf`）から経路タイルを作る Python のスクリプト
 - `js/`: 経路タイルを読んで到達圏を計算する TypeScript のライブラリ（npm `@queria-io/routing`）
 
 ## 使い方
@@ -32,9 +32,15 @@ pnpm test
 pnpm typecheck
 
 cd build
-uv run python -m routing_build.build EDGES_PARQUET NODES_PARQUET OUT_DIR
+uv run pytest
+uv run python -m routing_build.osm EXTRACT.osm.pbf edges.parquet nodes.parquet
+uv run python -m routing_build.build edges.parquet nodes.parquet OUT_DIR
 ```
+
+`routing_build.osm` は道路（`highway`）の way を交差点で切り、形を 5m の許容差で間引いて、道路の区間（road_edge）と節点（road_node）の Parquet にします。徒歩・自転車・車で通れるかは `access`・`foot`・`bicycle`・`motor_vehicle` などのタグから決め、車の一方通行は `oneway`・`junction=roundabout` と高速道路（`highway=motorway`）から決めます。`routing_build.build` はその Parquet から経路タイルを作ります。
+
+OpenStreetMap から作った経路タイルは ODbL のデータベースです。配布するときは © OpenStreetMap contributors を表示してください。
 
 ## ライセンス
 
-MIT License。`js/test/isochrone.test.ts` の一部の試験は Valhalla（MIT License）の `test/isochrone.cc` から移しました。
+MIT License。`js/test/isochrone.test.ts` の一部の試験は Valhalla（MIT License）の `test/isochrone.cc` から、`build/tests/test_osm.py` の試験は OSRM（BSD-2-Clause）の `features/car/oneway.feature` から移しました。

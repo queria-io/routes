@@ -144,7 +144,7 @@ export async function isochrone(network: Network, options: IsochroneOptions): Pr
   if (candidates.length === 0) return [];
   let origins = candidates[0];
   for (const c of candidates) {
-    if (reachedCount(await search(network, c, Infinity, direction, MIN_REACH_NODES)) >= MIN_REACH_NODES - 1) {
+    if (reachedCount(await search(network, c, Infinity, direction, MIN_REACH_NODES)) >= MIN_REACH_NODES) {
       origins = c;
       break;
     }

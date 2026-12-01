@@ -1,4 +1,4 @@
-"""Build routing tiles (docs/spec.md) from road_edge / road_node Parquet files.
+"""Build routing tiles (docs/spec.md) from road_edge / road_node Parquet files (see osm.py).
 
 Usage: python -m routing_build.build EDGES_PARQUET NODES_PARQUET OUT_DIR
 """

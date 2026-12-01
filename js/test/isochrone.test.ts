@@ -36,6 +36,19 @@ describe("search", () => {
   });
 });
 
+describe("isochrone", () => {
+  it("does not start on an isolated piece of road nearer than the network", async () => {
+    // Nodes 0-1: a 10 m piece right at the center. Nodes 2..41: a line of 40 nodes 50 m away
+    const lon = [ORIGIN.lng, ...line([0.1], 10), ...line(Array.from({ length: 40 }, (_, i) => i), 10)];
+    const lat = [ORIGIN.lat, ORIGIN.lat, ...Array.from({ length: 40 }, () => ORIGIN.lat + 50 / 110_574)];
+    const roads = Array.from({ length: 39 }, (_, i): [number, number, number] => [i + 2, i + 3, 7.5]);
+    const { network } = memoryNetwork(lon, lat, twoWay([[0, 1, 7.5], ...roads]));
+    const cells = await isochrone(network, { center: ORIGIN, minutes: 1, deg: 0.0001 });
+
+    expect(cells.length).toBeGreaterThan(2);
+  });
+});
+
 /*
  * Cases taken from Valhalla's test/isochrone.cc (OriginEdge, LongEdge).
  * Valhalla is MIT licensed. Copyright (c) 2018 Valhalla contributors,
