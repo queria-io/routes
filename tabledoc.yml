@@ -1,0 +1,37 @@
+$schema: https://tabledoc.queria.io/schemas/dataset/v1.json
+name: routing
+title: 経路タイル
+description: |-
+  日本の道路網を地図タイルに分けた経路タイル（PMTiles）です。徒歩・自転車・車で、ある地点から何分で行けるか（到達圏）を、ブラウザやサーバーレス環境で計算するために使います。毎月、OpenStreetMap の日本の抽出から作り直しています。
+
+  出典：© OpenStreetMap contributors（ODbL 1.0）。Queria が加工したものです。
+topics:
+  - 道路網
+  - 到達圏
+  - 経路探索
+  - 地図
+  - GIS
+  - PMTiles
+  - OpenStreetMap
+language: ja
+licenses:
+  - ODbL-1.0
+
+sources:
+  - id: osm
+    title: OpenStreetMap（Geofabrik の日本の抽出）
+    url: https://download.geofabrik.de/asia/japan.html
+
+contributors:
+  - id: osm
+    title: OpenStreetMap contributors
+    url: https://www.openstreetmap.org/copyright
+    roles: [rightsHolder]
+
+spatial_coverage: [JP]
+update_frequency: monthly
+schemas:
+  - name: main
+    title: 経路タイル
+
+synonyms: [到達圏, 等時線, isochrone, 道路ネットワーク, 経路探索]

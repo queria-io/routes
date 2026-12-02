@@ -4,3 +4,14 @@ __pycache__/
 *.pmtiles
 *.osm.pbf
 *.parquet
+
+# データセットのビルド
+data/
+target/
+dbt_packages/
+logs/
+.user.yml
+package-lock.yml
+.fdl/
+# 共通のスクリプト (git clone https://github.com/queria-io/dataset-shared.git shared)
+shared/

@@ -1,0 +1,16 @@
+[project]
+name = "dataset-routing"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "fdl-cli>=0.19.0",
+    "dbt-core>=1.11.2",
+    "dbt-duckdb>=1.10.0",
+    "routing-build",
+]
+
+[tool.uv.sources]
+routing-build = { path = "build", editable = true }
+
+[tool.uv]
+package = false

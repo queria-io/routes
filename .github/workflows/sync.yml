@@ -1,0 +1,30 @@
+name: Apply
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "js/**"
+      - "worker/**"
+  schedule:
+    - cron: "0 3 3 * *" # Geofabrik の抽出は毎日更新される。月に 1 回作り直す
+  workflow_dispatch:
+
+concurrency:
+  group: sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # Queria への書き込みは GitHub Actions の OIDC で 1 時間のトークンを取って行う
+    permissions:
+      contents: read
+      id-token: write
+    uses: queria-io/dataset-shared/.github/workflows/sync.yml@main
+    with:
+      dataset_name: routing
+      timeout_minutes: 150
+      # 抽出 (約 2.5GB)、節点の位置の索引 (約 6GB) と経路タイルを手元に書く
+      free_disk: true
+    secrets:
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
