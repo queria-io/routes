@@ -9,7 +9,7 @@ A network is a set of [PMTiles v3](https://github.com/protomaps/PMTiles/blob/mai
 | Archive | Content |
 |---|---|
 | `nodes.pmtiles` | Node coordinates |
-| `<profile>.pmtiles` | Arcs and travel times for one travel profile, for example `walk`, `bike`, `car` |
+| `<profile>.pmtiles` | Arcs and travel times for one travel profile, for example `walk`, `car` |
 
 - Tiles are Web Mercator tiles at zoom 12 (about 10 km by 8 km at 35° N). `min_zoom` and `max_zoom` are both 12
 - Tile type is `0` (unknown). Tile compression is gzip
