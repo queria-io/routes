@@ -6,7 +6,7 @@
 - `docs/accuracy.md`: 到達圏の形と所要時間を Valhalla と、`stats=census` の人口を町丁目の按分と比較した結果
 - `build/`: OpenStreetMap の抽出（`.osm.pbf`）から経路タイルを作る Python のスクリプト
 - `js/`: 経路タイルを読んで到達圏を計算する TypeScript のライブラリ（npm `@queria-io/routing`）
-- `worker/`: 到達圏・所要時間・範囲の中の統計の API（`routing.queria.io/v1/isochrone`・`/v1/matrix`・`/v1/stats`・`/v1/threshold`）。Cloudflare Workers で `js/` のライブラリを呼ぶ
+- `worker/`: 到達圏・所要時間・範囲の中の統計・候補地の比較の API（`routing.queria.io/v1/isochrone`・`/v1/matrix`・`/v1/stats`・`/v1/threshold`・`/v1/compare`）。Cloudflare Workers で `js/` のライブラリを呼ぶ
 - 直下: 日本の経路タイルを Queria のデータセット `routing` として公開するビルド（`main.py`・`models/`・`tabledoc.yml`）。毎月 `.github/workflows/sync.yml` が OpenStreetMap の日本の抽出から作り直す
 
 ## 使い方

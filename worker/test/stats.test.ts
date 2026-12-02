@@ -76,6 +76,28 @@ describe("insideOf", () => {
     expect(points.map(inside)).toEqual(points.map(everyEdge));
     expect(points.filter(inside).length).toBeGreaterThan(100);
   });
+
+  it("checks edges spanning many bands for every point", () => {
+    // 南北に 1 度 (480 帯) の細い長方形。辺は帯に振り分けず、どの点でも見る
+    const tall = {
+      type: "MultiPolygon" as const,
+      coordinates: [
+        [
+          [
+            [139.7, 35.0],
+            [139.701, 35.0],
+            [139.701, 36.0],
+            [139.7, 36.0],
+            [139.7, 35.0],
+          ] as [number, number][],
+        ],
+      ],
+    };
+    const inside = insideOf(tall);
+    expect(inside([139.7005, 35.5])).toBe(true);
+    expect(inside([139.702, 35.5])).toBe(false);
+    expect(inside([139.7005, 36.5])).toBe(false);
+  });
 });
 
 describe("facilitiesOf", () => {

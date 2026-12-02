@@ -83,4 +83,16 @@ describe("firstReaching", () => {
     expect(await firstReaching(60, 601, async (s) => s * 10)).toBeUndefined();
     expect(await firstReaching(60, 600, async (s) => s * 10)).toBe(60);
   });
+
+  it("starts after the step already known to fall short", async () => {
+    const asked: number[] = [];
+    const valueAt = async (step: number) => {
+      asked.push(step);
+      return step * 10;
+    };
+
+    expect(await firstReaching(30, 95, valueAt, 7)).toBe(10);
+    expect(Math.min(...asked)).toBeGreaterThan(7);
+    expect(await firstReaching(30, 301, async (s) => s * 10, 7)).toBeUndefined();
+  });
 });

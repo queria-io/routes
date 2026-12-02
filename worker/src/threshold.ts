@@ -2,19 +2,21 @@
 import type { MeshRow, MeshTable } from "./stats";
 
 /**
- * 1〜max の段のうち、valueAt が target に届く最小の段。範囲は段とともに広がり、値は減らないので、
- * 1・2・4・8… と倍にして届く段を見つけてから、その手前との間を二分探索する。max でも届かなければ undefined
+ * from より後ろ (from+1〜max) の段のうち、valueAt が target に届く最小の段。範囲は段とともに広がり、値は減らないので、
+ * 1・2・4・8… と倍にして届く段を見つけてから、その手前との間を二分探索する。from は届かないと分かっている段で、
+ * その倍から始める。max でも届かなければ undefined
  */
 export const firstReaching = async (
   max: number,
   target: number,
   valueAt: (step: number) => Promise<number>,
+  from = 0,
 ): Promise<number | undefined> => {
   const up = async (lo: number, step: number): Promise<[number, number] | undefined> => {
     if ((await valueAt(step)) >= target) return [lo, step];
     return step >= max ? undefined : up(step, Math.min(max, step * 2));
   };
-  const found = await up(0, 1);
+  const found = from >= max ? undefined : await up(from, Math.min(max, Math.max(1, from * 2)));
   if (!found) return undefined;
   const narrow = async (lo: number, hi: number): Promise<number> => {
     if (hi - lo <= 1) return hi;

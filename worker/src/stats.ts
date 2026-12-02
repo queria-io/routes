@@ -126,6 +126,13 @@ export const censusOf = (shares: MeshShare[], rows: MeshRow[]): Sums =>
 
 /** insideOf が辺を振り分ける緯度の帯の高さ (度)。250m メッシュの南北の幅 (7.5 秒) */
 const BAND = 7.5 / 3600;
+/**
+ * これより多くの帯にまたがる辺は帯に振り分けず、どの点でも見る。利用者が渡す南北に長い辺の多い多角形で、
+ * 振り分けの数が「辺の数 × 帯の数」まで膨らまないようにする
+ */
+const MAX_EDGE_BANDS = 64;
+
+type Edge = [number, number, number, number];
 
 /**
  * 点が範囲 (穴を含む) の中にあるかを返す関数。水平の半直線と交わる辺の数の偶奇で決める。辺を緯度の帯に振り分けておき、
@@ -133,25 +140,32 @@ const BAND = 7.5 / 3600;
  */
 export const insideOf = (area: MultiPolygon) => {
   const bandOf = (y: number) => Math.floor(y / BAND);
-  const bands = new Map<number, [number, number, number, number][]>();
+  const bands = new Map<number, Edge[]>();
+  const long: Edge[] = [];
   area.coordinates.flat().forEach((ring) =>
     ring.forEach(([x, y], i) => {
       const [nx, ny] = ring[(i + 1) % ring.length];
-      const edge: [number, number, number, number] = [x, y, nx, ny];
+      const edge: Edge = [x, y, nx, ny];
       const [lo, hi] = [bandOf(Math.min(y, ny)), bandOf(Math.max(y, ny))];
-      Array.from({ length: hi - lo + 1 }, (_, k) => lo + k).forEach((b) => {
+      if (hi - lo >= MAX_EDGE_BANDS) {
+        long.push(edge);
+        return;
+      }
+      for (let b = lo; b <= hi; b++) {
         const list = bands.get(b);
         if (list) list.push(edge);
         else bands.set(b, [edge]);
-      });
+      }
     }),
   );
-  return ([px, py]: readonly [number, number]): boolean =>
-    (bands.get(bandOf(py)) ?? []).reduce(
+  const crossings = (edges: Edge[], px: number, py: number, odd: boolean) =>
+    edges.reduce(
       (o, [x, y, nx, ny]) =>
         y > py !== ny > py && px < ((nx - x) * (py - y)) / (ny - y) + x ? !o : o,
-      false,
+      odd,
     );
+  return ([px, py]: readonly [number, number]): boolean =>
+    crossings(long, px, py, crossings(bands.get(bandOf(py)) ?? [], px, py, false));
 };
 
 /** 到達圏の端 (一部だけ重なる) のメッシュ。施設はこのメッシュの点だけを読む */

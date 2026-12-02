@@ -426,7 +426,8 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     version: table.version,
     attribution: [
       ...(asked.some((a) => a !== "facilities") ? CENSUS_ATTRIBUTION : []),
-      ...(asked.includes("facilities") ? FACILITY_ATTRIBUTION : []),
+      // meshes もメッシュごとの施設の件数を返すので、施設の出典を入れる
+      ...(asked.some((a) => a !== "census") ? FACILITY_ATTRIBUTION : []),
     ],
   });
 
@@ -734,7 +735,10 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   const Ring = z.array(Position).min(4);
   const Geometry = z.discriminatedUnion("type", [
     z.object({ type: z.literal("Polygon"), coordinates: z.array(Ring).min(1) }),
-    z.object({ type: z.literal("MultiPolygon"), coordinates: z.array(z.array(Ring).min(1)) }),
+    z.object({
+      type: z.literal("MultiPolygon"),
+      coordinates: z.array(z.array(Ring).min(1)).min(1),
+    }),
   ]);
 
   const StatsRequest = z
@@ -921,10 +925,14 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     // 届くので、上限まで探索する手間 (時間は分数の 2 乗ほど) を省ける
     const maxMinutes = mode === "circle" ? 0 : MODES[mode].maxMinutes;
     const stages = mode === "circle" ? [0] : [maxMinutes / 4, maxMinutes];
-    const run = async ([first, ...rest]: number[]): Promise<Levels & { step?: number }> => {
+    // 前の探索の上限 (from) までは届かないと分かっているので、次の探索はその先から探す
+    const run = async (
+      [first, ...rest]: number[],
+      from = 0,
+    ): Promise<Levels & { step?: number }> => {
       const found = await levels(first);
-      const step = await firstReaching(found.max, value, valueAt(found.areaAt));
-      return step !== undefined || !rest.length ? { ...found, step } : run(rest);
+      const step = await firstReaching(found.max, value, valueAt(found.areaAt), from);
+      return step !== undefined || !rest.length ? { ...found, step } : run(rest, found.max);
     };
     const { max, areaAt, step } = await run(stages);
     const area = areaAt(step ?? max);

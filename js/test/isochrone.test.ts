@@ -85,11 +85,6 @@ describe("isochrone", () => {
   });
 });
 
-/*
- * Cases taken from Valhalla's test/isochrone.cc (OriginEdge, LongEdge).
- * Valhalla is MIT licensed. Copyright (c) 2018 Valhalla contributors,
- * Copyright (c) 2015-2017 Mapillary AB, Mapzen
- */
 describe("isochroneLevels", () => {
   it("draws the area of isochrone for each minutes up to the search, within a grid step", async () => {
     // A 3 km road with the center in the middle, roads every 100 m (75 seconds on foot)
@@ -117,6 +112,11 @@ describe("isochroneLevels", () => {
   });
 });
 
+/*
+ * Cases taken from Valhalla's test/isochrone.cc (OriginEdge, LongEdge).
+ * Valhalla is MIT licensed. Copyright (c) 2018 Valhalla contributors,
+ * Copyright (c) 2015-2017 Mapillary AB, Mapzen
+ */
 describe("Valhalla isochrone cases", () => {
   it("OriginEdge: from b, 10 minutes reach neither a nor c 2 km away", async () => {
     const lon = line([-1, 0, 1], 2000);
