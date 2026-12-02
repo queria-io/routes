@@ -20,9 +20,9 @@ export const TILES_TABLE = "main.tiles";
 /** 経路タイルを読めなかった (502 internal で返す) */
 export class Unavailable extends Error {}
 
-/** 応答に載せるバージョン (routing-日付-ID の頭 8 桁) */
-export const versionName = (v: Version): string =>
-  `routing-${v.record.created_at.slice(0, 10).replaceAll("-", "")}-${v.record.id.slice(0, 8)}`;
+/** 応答に載せるバージョン (データセット名-日付-ID の頭 8 桁) */
+export const versionName = (v: Version, name = "routing"): string =>
+  `${name}-${v.record.created_at.slice(0, 10).replaceAll("-", "")}-${v.record.id.slice(0, 8)}`;
 
 /** 移動手段ごとの道路網。呼ぶたびに新しく作り、読んだタイルはその計算の間だけ持つ */
 export type Loaded = {
