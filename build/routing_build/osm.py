@@ -157,11 +157,12 @@ def edges_of(roads: Roads):
     k = np.cos(np.radians((lat[:-1] + lat[1:]) / 2)) * 111_320
     step = np.hypot(np.diff(lon) * k, np.diff(lat) * 110_574)
     along = np.r_[0.0, np.cumsum(step)]
-    tails = array("q")
-    heads = array("q")
-    ways = array("q")
-    firsts = array("q")
-    lasts = array("q")
+    # Positions in the refs and way numbers fit in 32 bits (a country has a few hundred million refs)
+    tails = array("i")
+    heads = array("i")
+    ways = array("i")
+    firsts = array("i")
+    lasts = array("i")
     for w in range(len(start) - 1):
         lo, hi = int(start[w]), int(start[w + 1]) - 1
         cuts = [lo, *(lo + 1 + np.flatnonzero(junction[lo + 1 : hi])).tolist(), hi]
@@ -177,11 +178,11 @@ def edges_of(roads: Roads):
                 ways.append(w)
                 firsts.append(a)
                 lasts.append(b)
-    tail = np.frombuffer(tails, dtype=np.int64)
-    head = np.frombuffer(heads, dtype=np.int64)
-    way = np.frombuffer(ways, dtype=np.int64)
-    first = np.frombuffer(firsts, dtype=np.int64)
-    last = np.frombuffer(lasts, dtype=np.int64)
+    tail = np.frombuffer(tails, dtype=np.int32)
+    head = np.frombuffer(heads, dtype=np.int32)
+    way = np.frombuffer(ways, dtype=np.int32)
+    first = np.frombuffer(firsts, dtype=np.int32)
+    last = np.frombuffer(lasts, dtype=np.int32)
     return ref, lon, lat, tail, head, way, along[head] - along[tail], first, last, along[last] - along[first]
 
 
@@ -191,7 +192,8 @@ def main(pbf: str, edges_path: str, nodes_path: str) -> None:
         roads.apply_file(pbf, locations=True, idx=f"sparse_file_array,{index.name}")
     ref, lon, lat, tail, head, way, length, piece_first, piece_last, piece_length = edges_of(roads)
     mode = np.frombuffer(roads.mode, dtype=np.uint8)[way]
-    cls = np.array(CLASSES)[np.frombuffer(roads.cls, dtype=np.uint8)[way]]
+    # Dictionary-encoded: a string per edge would take gigabytes for a whole country
+    cls = pa.DictionaryArray.from_arrays(np.frombuffer(roads.cls, dtype=np.uint8)[way], pa.array(CLASSES))
     limit = np.frombuffer(roads.limit, dtype=np.float32)[way]
     edges = pa.table({
         "from_node": ref[tail],
