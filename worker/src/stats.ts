@@ -124,16 +124,35 @@ const byCodeOf = (rows: MeshRow[]) => new Map(rows.map((r) => [r.mesh_code, r]))
 export const censusOf = (shares: MeshShare[], rows: MeshRow[]): Sums =>
   sumOf(shares, byCodeOf(rows), CENSUS_COLUMNS, (c) => c.replace(/^census_/, ""));
 
-/** 点が多角形の中にあるか (偶奇の規則。MultiPolygon の多角形は重ならないので、穴も含めて全部の環で数える) */
-export const insideArea = (area: MultiPolygon, [px, py]: readonly [number, number]): boolean =>
-  area.coordinates.flat().reduce(
-    (odd, ring) =>
-      ring.reduce((o, [x, y], i) => {
-        const [nx, ny] = ring[(i + 1) % ring.length];
-        return y > py !== ny > py && px < ((nx - x) * (py - y)) / (ny - y) + x ? !o : o;
-      }, odd),
-    false,
+/** insideOf が辺を振り分ける緯度の帯の高さ (度)。250m メッシュの南北の幅 (7.5 秒) */
+const BAND = 7.5 / 3600;
+
+/**
+ * 点が範囲 (穴を含む) の中にあるかを返す関数。水平の半直線と交わる辺の数の偶奇で決める。辺を緯度の帯に振り分けておき、
+ * 点と同じ帯の辺だけを見る。車 30 分の到達圏 (頂点 1.6 万) の端の施設 3 万件を、辺を全部見ると 7 秒かかった
+ */
+export const insideOf = (area: MultiPolygon) => {
+  const bandOf = (y: number) => Math.floor(y / BAND);
+  const bands = new Map<number, [number, number, number, number][]>();
+  area.coordinates.flat().forEach((ring) =>
+    ring.forEach(([x, y], i) => {
+      const [nx, ny] = ring[(i + 1) % ring.length];
+      const edge: [number, number, number, number] = [x, y, nx, ny];
+      const [lo, hi] = [bandOf(Math.min(y, ny)), bandOf(Math.max(y, ny))];
+      Array.from({ length: hi - lo + 1 }, (_, k) => lo + k).forEach((b) => {
+        const list = bands.get(b);
+        if (list) list.push(edge);
+        else bands.set(b, [edge]);
+      });
+    }),
   );
+  return ([px, py]: readonly [number, number]): boolean =>
+    (bands.get(bandOf(py)) ?? []).reduce(
+      (o, [x, y, nx, ny]) =>
+        y > py !== ny > py && px < ((nx - x) * (py - y)) / (ny - y) + x ? !o : o,
+      false,
+    );
+};
 
 /** 到達圏の端 (一部だけ重なる) のメッシュ。施設はこのメッシュの点だけを読む */
 export const edgeMeshes = (shares: MeshShare[]): string[] =>
@@ -157,8 +176,9 @@ export const facilitiesOf = (
     (c) => c,
   );
   const edge = new Set(edgeMeshes(shares));
+  const inside = insideOf(area);
   const counted = points
-    .filter((p) => edge.has(p.mesh_code) && insideArea(area, [p.longitude, p.latitude]))
+    .filter((p) => edge.has(p.mesh_code) && inside([p.longitude, p.latitude]))
     .flatMap((p) => ["facility_count", ...(p.category ? [`${p.category}_count`] : [])]);
   const count = (c: string) => inner[c] + counted.filter((k) => k === c).length;
   const meshes = shares.filter((s) => byCode.get(s.code)?.facility_count != null).length;
