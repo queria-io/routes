@@ -30,6 +30,8 @@ const loadStats: LoadStats = async () => ({
             census_population: 1000n,
             census_households: 400n,
             census_population_65_over: null,
+            facility_count: 20n,
+            food_count: 8n,
           },
         ]
       : [],
@@ -89,6 +91,31 @@ describe("GET /v1/isochrone", () => {
       version: "area_profile-20261202-abcdef12",
       attribution: expect.any(Array),
     });
+  });
+
+  it("returns facilities and meshes from one read when asked together", async () => {
+    const res = await get("lng=139.4385&lat=35.7108&minutes=5&stats=facilities,meshes");
+    const stats = (await json(res)).properties.stats as {
+      census?: unknown;
+      facilities: Record<string, unknown>;
+      meshes: { mesh_code: string; share: number; population: number | null }[];
+    };
+
+    expect(res.status).toBe(200);
+    expect(stats.census).toBeUndefined();
+    expect(stats.facilities.facility_count).toBeGreaterThan(0);
+    expect(stats.facilities.facility_count).toBeLessThan(20);
+    expect(stats.facilities.meshes).toBe(1);
+    const center = stats.meshes.find((m) => m.mesh_code === centerMesh);
+    expect(center?.population).toBe(1000);
+    expect(center?.share).toBeGreaterThan(0);
+  });
+
+  it("refuses an unknown stats", async () => {
+    const res = await get("lng=139.4385&lat=35.7108&minutes=5&stats=census,shops");
+
+    expect(res.status).toBe(400);
+    expect((await json(res)).error.code).toBe("invalid_request");
   });
 
   it("leaves out stats unless asked", async () => {

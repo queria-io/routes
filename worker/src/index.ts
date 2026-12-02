@@ -11,7 +11,15 @@ import { HTTPException } from "hono/http-exception";
 import { memoryBudget } from "./budget";
 import { checkKey, type KeyService } from "./keys";
 import { fromDataset, type Loaded, Unavailable } from "./source";
-import { censusOf, fromMeshDataset, type MeshTable } from "./stats";
+import {
+  CENSUS_COLUMNS,
+  censusOf,
+  FACILITY_COLUMNS,
+  facilitiesOf,
+  fromMeshDataset,
+  type MeshTable,
+  meshValuesOf,
+} from "./stats";
 
 export type Env = {
   /** 経路タイルのデータセット (handle/name)。data.queria.io/datasets/<DATASET>/ から読む */
@@ -31,6 +39,11 @@ const ATTRIBUTION = ["© OpenStreetMap contributors"];
 const CENSUS_ATTRIBUTION = [
   "出典: 政府統計の総合窓口 (e-Stat)、総務省統計局「令和2年国勢調査」250m メッシュ統計",
 ];
+const FACILITY_ATTRIBUTION = ["© Overture Maps Foundation", "© OpenStreetMap contributors"];
+
+/** stats に指定できるもの。カンマで区切って複数指定できる */
+const STATS = ["census", "facilities", "meshes"] as const;
+type Stat = (typeof STATS)[number];
 
 /**
  * 移動手段ごとの分数の上限と、到達圏を塗るマスの大きさ (度)。車は範囲が広いのでマスを粗くする。
@@ -211,22 +224,50 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
           .object({
             census: z
               .object({
-                population: z.number().int(),
-                households: z.number().int(),
-                population_under_15: z.number().int(),
-                population_15_64: z.number().int(),
-                population_65_over: z.number().int(),
-                population_75_over: z.number().int(),
-                foreign_population: z.number().int(),
+                ...Object.fromEntries(
+                  CENSUS_COLUMNS.map((c) => [c.replace(/^census_/, ""), z.number().int()]),
+                ),
                 meshes: z
                   .number()
                   .int()
                   .openapi({ description: "到達圏が重なる、人口か世帯のある 250m メッシュの数" }),
                 source: z.lazy(() => Source),
               })
+              .optional()
               .openapi({
                 description:
-                  "令和2年国勢調査の 250m メッシュ統計を、到達圏が重なる面積の割合で按分した合計 (メッシュの中では一様に住むと仮定)。年齢などの内訳は秘匿のメッシュを含まないので、合計が population に届かないことがある",
+                  "令和2年国勢調査の 250m メッシュ統計を、到達圏が重なる面積の割合で按分した合計 (メッシュの中では一様に住むと仮定)。年齢・世帯の種類・外国人の内訳は秘匿のメッシュを含まないので、合計が population・households に届かないことがある。年齢は 0〜14 歳・15〜64 歳・65 歳以上・75 歳以上・85 歳以上・95 歳以上 (65 歳以上は 75 歳以上を含む) で、それぞれ男女別の値がある",
+              }),
+            facilities: z
+              .object({
+                ...Object.fromEntries(FACILITY_COLUMNS.map((c) => [c, z.number().int()])),
+                meshes: z
+                  .number()
+                  .int()
+                  .openapi({ description: "到達圏が重なる、施設の件数のある 250m メッシュの数" }),
+                source: z.lazy(() => Source),
+              })
+              .optional()
+              .openapi({
+                description:
+                  "Overture Maps の施設を 250m メッシュで数えた件数を、到達圏が重なる面積の割合で按分した合計 (メッシュの中では一様にあると仮定するので、端のメッシュの分は概数)。facility_count は全体、ほかは飲食・食料品・買い物・医療・教育",
+              }),
+            meshes: z
+              .array(
+                z.object({
+                  mesh_code: z.string(),
+                  share: z
+                    .number()
+                    .openapi({ description: "メッシュのうち到達圏が覆う面積の割合 (0〜1)" }),
+                  population: z.number().int().nullable(),
+                  households: z.number().int().nullable(),
+                  facilities: z.number().int().nullable(),
+                }),
+              )
+              .optional()
+              .openapi({
+                description:
+                  "到達圏が重なる 250m メッシュごとの割合と、按分する前のメッシュの値 (人口・世帯・施設の件数)。地図に塗るときに使う。行の無いメッシュは値が null",
               }),
           })
           .optional()
@@ -263,10 +304,24 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
           description:
             "in: その地点に minutes 分以内で着ける範囲 (商圏)。out: その地点から minutes 分以内で行ける範囲。車の一方通行で違いが出る",
         }),
-        stats: z.enum(["census"]).optional().openapi({
-          description:
-            "census: 到達圏の中の人口・世帯・年齢区分 (令和2年国勢調査の 250m メッシュを重なる面積で按分)。指定しても 1 回と数える",
-        }),
+        stats: z
+          .string()
+          .optional()
+          .transform((v, ctx) => {
+            const asked = v ? [...new Set(v.split(","))] : [];
+            const unknown = asked.filter((x) => !(STATS as readonly string[]).includes(x));
+            if (unknown.length) {
+              ctx.addIssue({ code: "custom", message: `${unknown.join(",")} は指定できません` });
+              return z.NEVER;
+            }
+            return asked as Stat[];
+          })
+          .openapi({
+            type: "string",
+            example: "census,facilities",
+            description:
+              "カンマ区切りで指定する。census: 到達圏の中の人口・男女・年齢区分・世帯の人員と種類 (令和2年国勢調査の 250m メッシュを重なる面積で按分)。facilities: 施設の件数 (同じく按分)。meshes: 重なる 250m メッシュごとの割合と値。指定しても 1 回と数える",
+          }),
       }),
     },
     responses: {
@@ -278,30 +333,36 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       401: error("API キーが無効"),
       403: error("Origin が登録されていない、またはキーが停止している"),
       429: error("回数の上限を超えた"),
-      502: error("経路タイルか 250m メッシュの人口を読めない"),
+      502: error("経路タイルか 250m メッシュの表を読めない"),
     },
   });
 
-  /** 到達圏が重なる 250m メッシュの人口を按分して合計する */
-  const censusIn = async (
+  /** 到達圏が重なる 250m メッシュの値を按分して合計する。読むのは 1 回で、指定された stats だけを返す */
+  const statsIn = async (
     env: Env,
     area: Parameters<typeof meshShares>[0],
+    asked: Stat[],
     waitUntil?: (p: Promise<unknown>) => void,
   ) => {
-    const table = await loadStats(env, waitUntil).catch((e: unknown) => {
-      throw new Unavailable("250m メッシュの人口を読めません", { cause: e });
-    });
+    const unavailable = (e: unknown) => {
+      throw new Unavailable("250m メッシュの表を読めません", { cause: e });
+    };
+    const table = await loadStats(env, waitUntil).catch(unavailable);
     const shares = meshShares(area, 250);
-    const rows = await table.rows(shares.map((s) => s.code)).catch((e: unknown) => {
-      throw new Unavailable("250m メッシュの人口を読めません", { cause: e });
+    const rows = await table.rows(shares.map((s) => s.code)).catch(unavailable);
+    const source = (attribution: string[]) => ({
+      dataset: env.STATS_DATASET,
+      version: table.version,
+      attribution,
     });
     return {
-      ...censusOf(shares, rows),
-      source: {
-        dataset: env.STATS_DATASET,
-        version: table.version,
-        attribution: CENSUS_ATTRIBUTION,
-      },
+      ...(asked.includes("census") && {
+        census: { ...censusOf(shares, rows), source: source(CENSUS_ATTRIBUTION) },
+      }),
+      ...(asked.includes("facilities") && {
+        facilities: { ...facilitiesOf(shares, rows), source: source(FACILITY_ATTRIBUTION) },
+      }),
+      ...(asked.includes("meshes") && { meshes: meshValuesOf(shares, rows) }),
     };
   };
 
@@ -320,7 +381,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     const compute = () =>
       isochrone(loaded.network(mode), { center: { lng, lat }, minutes, spacing, direction });
     const geometry = await budget(memoryOf(mode, minutes), compute, waitUntilOf(c));
-    const census = stats === "census" ? await censusIn(c.env, geometry, waitUntilOf(c)) : undefined;
+    const found = stats.length ? await statsIn(c.env, geometry, stats, waitUntilOf(c)) : undefined;
     return c.json(
       {
         type: "Feature" as const,
@@ -330,7 +391,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
           minutes,
           direction,
           spacing_m: spacing,
-          ...(census && { stats: { census } }),
+          ...(found && { stats: found }),
         },
         source: { dataset: c.env.DATASET, version: loaded.version, attribution: ATTRIBUTION },
       },
