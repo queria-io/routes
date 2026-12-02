@@ -3,12 +3,13 @@
 // 計算は @queria-io/routing で、ブラウザで計算するときと同じコード。この Worker は入口として、キーの照合と
 // 経路タイルの読み先だけを持つ。応答は Queria の API で共通の形 (snake_case・source・{"error":{"code","message"}})
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
-import { isochrone, matrix, meshShares } from "@queria-io/routing";
+import { isochrone, matrix, meshCode, meshShares } from "@queria-io/routing";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 
 import { memoryBudget } from "./budget";
+import { cellsWithin, DEMANDS, fromGapDataset, type LoadGaps, rankGaps } from "./gaps";
 import { checkKey, type KeyService } from "./keys";
 import { fromDataset, type Loaded, Unavailable } from "./source";
 import {
@@ -125,6 +126,20 @@ export type Load = (env: Env, waitUntil?: (p: Promise<unknown>) => void) => Prom
 /** stats のメッシュの表を読む。テストでは手元の行を渡す */
 export type LoadStats = (env: Env, waitUntil?: (p: Promise<unknown>) => void) => Promise<MeshTable>;
 
+const openedGaps = new Map<string, LoadGaps>();
+const gapsFromQueria = ({ STATS_DATASET, DATA_GATEWAY: gateway }: Env): LoadGaps => {
+  const open =
+    openedGaps.get(STATS_DATASET) ??
+    fromGapDataset(STATS_DATASET, {
+      fetch: gateway ? (input, init) => gateway.fetch(input, init) : fetch,
+    });
+  openedGaps.set(STATS_DATASET, open);
+  return open;
+};
+
+/** /v1/gaps の範囲と商圏の半径 (m) の上限。読む範囲は半径の和の円で、東京都心で 1 回 数秒に収まるように決めた */
+export const GAP_LIMITS = { radius: 5000, catchment: 3000, limit: 500 } as const;
+
 const openedStats = new Map<string, ReturnType<typeof fromMeshDataset>>();
 const statsFromQueria: LoadStats = ({ STATS_DATASET, DATA_GATEWAY: gateway }, waitUntil) => {
   const open =
@@ -149,7 +164,11 @@ const fromQueria: Load = ({ DATASET, DATA_GATEWAY: gateway }, waitUntil) => {
   return open(waitUntil);
 };
 
-export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
+export const makeApp = (
+  load: Load,
+  loadStats: LoadStats = statsFromQueria,
+  loadGaps: (env: Env) => LoadGaps = gapsFromQueria,
+) => {
   const waitUntilOf = (c: Context) => {
     try {
       const ctx = c.executionCtx;
@@ -183,6 +202,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   const ACCEPTED: Record<string, string[] | undefined> = {
     "/v1/isochrone": ["GET", "HEAD"],
     "/v1/matrix": ["POST"],
+    "/v1/gaps": ["GET", "HEAD"],
   };
   app.use("/v1/*", async (c, next) => {
     if (!ACCEPTED[c.req.path]?.includes(c.req.method)) return next();
@@ -558,6 +578,183 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     );
   });
 
+  const GapMesh = z
+    .object({
+      rank: z.number().int(),
+      mesh_code: z
+        .string()
+        .openapi({ description: "250m メッシュ (4 分の 1 地域メッシュ) のコード (10 桁)" }),
+      lng: z.number().openapi({ description: "メッシュの中心の経度" }),
+      lat: z.number().openapi({ description: "メッシュの中心の緯度" }),
+      demand: z.number().int().openapi({
+        description: "メッシュの中心から catchment_m 以内に中心がある 250m メッシュの需要の合計",
+      }),
+      stores: z
+        .number()
+        .int()
+        .openapi({ description: "メッシュの中心から catchment_m 以内にある、業種の店の数" }),
+      per_store: z
+        .number()
+        .int()
+        .nullable()
+        .openapi({ description: "1 店あたりの需要 (demand ÷ stores)。店が無ければ null" }),
+      per_store_after_entry: z.number().int().openapi({
+        description:
+          "もう 1 店出したときの 1 店あたりの需要 (demand ÷ (stores + 1))。この値の大きい順に並べる",
+      }),
+      national_ratio: z.number().nullable().openapi({
+        description:
+          "per_store_after_entry ÷ 全国の 1 店あたりの需要 (national.per_store)。1 より大きいほど全国より店が少ない",
+      }),
+    })
+    .openapi("GapMesh");
+
+  const Gaps = z
+    .object({
+      industry: z.object({ code: z.string(), name: z.string() }),
+      demand: z.enum(DEMANDS),
+      lng: z.number(),
+      lat: z.number(),
+      radius_m: z.number().int(),
+      catchment_m: z.number().int(),
+      min_demand: z.number().int(),
+      national: z
+        .object({
+          demand: z.number().int().openapi({ description: "全国の需要の合計" }),
+          stores: z.number().int().openapi({ description: "全国の業種の店の数" }),
+          per_store: z
+            .number()
+            .int()
+            .nullable()
+            .openapi({ description: "全国の 1 店あたりの需要" }),
+        })
+        .openapi({ description: "比べる基準。範囲の meshes と同じ表・同じ数え方で全国を数えた値" }),
+      total: z
+        .number()
+        .int()
+        .openapi({ description: "min_demand 以上で並べたメッシュの数。meshes は上から limit 件" }),
+      meshes: z.array(GapMesh),
+      source: Source,
+    })
+    .openapi("Gaps");
+
+  const gapsRoute = createRoute({
+    method: "get",
+    path: "/v1/gaps",
+    summary: "需要に対して店が少ない地域",
+    description: [
+      "地点から radius_m の範囲の 250m メッシュを、需要に対して業種の店が少ない順に並べる (空隙分析)。",
+      "メッシュごとに、中心から catchment_m 以内の需要 (国勢調査の人口・年齢区分・世帯数) と業種の店の数を数え、もう 1 店出したときの 1 店あたりの需要 (需要 ÷ (店の数 + 1)) の大きい順に返す。",
+      "客も店も市区町村の境を越えて数える。需要は住む人だけで、通勤・通学の人や駅の乗降客は入らない。",
+      "店は Overture Maps の店舗・施設を日本標準産業分類の中分類に当てたもの。",
+      `radius_m は ${GAP_LIMITS.radius}、catchment_m は ${GAP_LIMITS.catchment} まで。`,
+    ].join(""),
+    request: {
+      query: z.object({
+        lng: z.coerce.number().min(122).max(154).openapi({ example: 139.3952 }),
+        lat: z.coerce.number().min(20).max(46).openapi({ example: 35.6713 }),
+        industry: z
+          .string()
+          .regex(/^\d{2}$/, "日本標準産業分類の中分類 (2 桁) で指定してください")
+          .openapi({
+            example: "58",
+            description:
+              "日本標準産業分類 (第14回改定) の中分類 (2 桁)。例: 58 飲食料品小売業、76 飲食店、77 持ち帰り・配達飲食サービス業、78 洗濯・理容・美容・浴場業、82 その他の教育，学習支援業、83 医療業、85 社会保険・社会福祉・介護事業",
+          }),
+        radius_m: z.coerce.number().int().min(250).max(GAP_LIMITS.radius).default(2000),
+        catchment_m: z.coerce
+          .number()
+          .int()
+          .min(250)
+          .max(GAP_LIMITS.catchment)
+          .default(1000)
+          .openapi({ description: "客が来る範囲とみなす、メッシュの中心からの直線距離 (m)" }),
+        demand: z.enum(DEMANDS).default("population").openapi({
+          description:
+            "需要に使う国勢調査 (令和2年) の値。population: 人口、population_under_15・population_15_64・population_65_over: 年齢区分の人口、households: 世帯数。年齢区分は秘匿のメッシュを含まない",
+        }),
+        min_demand: z.coerce
+          .number()
+          .int()
+          .min(0)
+          .default(500)
+          .openapi({ description: "需要がこれより少ないメッシュは外す" }),
+        limit: z.coerce.number().int().min(1).max(GAP_LIMITS.limit).default(50),
+      }),
+    },
+    responses: {
+      200: { content: { "application/json": { schema: Gaps } }, description: "並べたメッシュ" },
+      400: error("問い合わせの誤り"),
+      401: error("API キーが無効"),
+      403: error("Origin が登録されていない、またはキーが停止している"),
+      404: error("業種が見つからない"),
+      429: error("回数の上限を超えた"),
+      502: error("250m メッシュの表を読めない"),
+    },
+  });
+
+  app.openapi(gapsRoute, async (c) => {
+    const q = c.req.valid("query");
+    const unavailable = (e: unknown) => {
+      throw new Unavailable("250m メッシュの表を読めません", { cause: e });
+    };
+    const table = await loadGaps(c.env)(waitUntilOf(c)).catch(unavailable);
+    const industry = await table.industry(q.industry).catch(unavailable);
+    if (!industry)
+      return c.json(
+        { error: { code: "not_found", message: `industry: ${q.industry} の店はありません` } },
+        404,
+        { "Cache-Control": "no-store" },
+      );
+    const center = { lng: q.lng, lat: q.lat };
+    const codes = cellsWithin(center, q.radius_m + q.catchment_m).map((cell) =>
+      meshCode(cell, 250),
+    );
+    const [demand, stores] = await Promise.all([
+      table.demand(codes, q.demand),
+      table.stores(codes, q.industry),
+    ]).catch(unavailable);
+    const nationalPerStore = industry.facility_count
+      ? industry[q.demand] / industry.facility_count
+      : null;
+    const ranked = rankGaps(
+      {
+        center,
+        radius: q.radius_m,
+        catchment: q.catchment_m,
+        minDemand: q.min_demand,
+        nationalPerStore,
+      },
+      demand,
+      stores,
+    );
+    return c.json(
+      {
+        industry: { code: industry.industry_code, name: industry.industry_name },
+        demand: q.demand,
+        lng: q.lng,
+        lat: q.lat,
+        radius_m: q.radius_m,
+        catchment_m: q.catchment_m,
+        min_demand: q.min_demand,
+        national: {
+          demand: industry[q.demand],
+          stores: industry.facility_count,
+          per_store: nationalPerStore === null ? null : Math.round(nationalPerStore),
+        },
+        total: ranked.length,
+        meshes: ranked.slice(0, q.limit),
+        source: {
+          dataset: c.env.STATS_DATASET,
+          version: table.version,
+          attribution: [...CENSUS_ATTRIBUTION, ...FACILITY_ATTRIBUTION],
+        },
+      },
+      200,
+      { "Cache-Control": "private, max-age=3600" },
+    );
+  });
+
   app.doc31("/openapi.json", {
     openapi: "3.1.0",
     security: [{ ApiKeyQuery: [] }, { ApiKeyBearer: [] }, {}],
@@ -568,6 +765,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         "道路網から到達圏 (地点から徒歩・車で何分で行けるかの範囲) と地点間の所要時間を計算する API。",
         "- `GET /v1/isochrone`: 到達圏を GeoJSON で返す",
         "- `POST /v1/matrix`: 出発地から目的地への所要時間をまとめて返す",
+        "- `GET /v1/gaps`: 需要に対して業種の店が少ない 250m メッシュを並べて返す",
         "計算は npm の `@queria-io/routing` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
         "API キーを `key` のクエリか `Authorization: Bearer` で渡す。キーは [queria.io](https://queria.io/settings/developer-keys) でログインして発行する。ブラウザから呼ぶときは、呼び出し元の Origin をキーに登録する。",
         `呼び出しの回数の上限は、${RATE_LIMIT}。結果を公開するときは \`source.attribution\` の出典も表示する。`,
@@ -608,8 +806,12 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     c.header("Allow", "POST");
     return fail(c, "method_not_allowed", "POST で呼んでください");
   });
+  app.all("/v1/gaps", (c) => {
+    c.header("Allow", "GET");
+    return fail(c, "method_not_allowed", "GET で呼んでください");
+  });
   app.notFound((c) => fail(c, "not_found", "見つかりません"));
   return app;
 };
 
-export default makeApp(fromQueria, statsFromQueria);
+export default makeApp(fromQueria, statsFromQueria, gapsFromQueria);

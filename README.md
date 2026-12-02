@@ -6,7 +6,7 @@
 - `docs/accuracy.md`: 到達圏の形と所要時間を Valhalla と、`stats=census` の人口を町丁目の按分と比較した結果
 - `build/`: OpenStreetMap の抽出（`.osm.pbf`）から経路タイルを作る Python のスクリプト
 - `js/`: 経路タイルを読んで到達圏を計算する TypeScript のライブラリ（npm `@queria-io/routing`）
-- `worker/`: 到達圏と所要時間の API（`routing.queria.io/v1/isochrone`・`/v1/matrix`）。Cloudflare Workers で `js/` のライブラリを呼ぶ
+- `worker/`: 到達圏・所要時間・需要に対して店が少ない地域の API（`routing.queria.io/v1/isochrone`・`/v1/matrix`・`/v1/gaps`）。Cloudflare Workers で `js/` のライブラリを呼ぶ
 - 直下: 日本の経路タイルを Queria のデータセット `routing` として公開するビルド（`main.py`・`models/`・`tabledoc.yml`）。毎月 `.github/workflows/sync.yml` が OpenStreetMap の日本の抽出から作り直す
 
 ## 使い方
@@ -107,6 +107,22 @@ curl -X POST "https://routing.queria.io/v1/matrix?key=qa_..." -H "Content-Type: 
 計算中に持つメモリは、計算の途中でガベージコレクションをかけたあとの値です。車 30 分は 1 回の探索で 24MB より多くの経路タイルを使うので、探索ごとに読み直します（Worker では拠点のキャッシュから読みます）。所要時間の計算は、どの移動手段も isolate の中で 1 つずつ行います。
 
 測り方: 関東の OpenStreetMap（openstreetmap.fr の抽出）から経路タイルを作り、`js/bench/matrix.ts` で新宿駅の周りに地点を置いて流しました。
+
+需要に対して店が少ない地域は `GET /v1/gaps` で返します。
+
+```bash
+curl "https://routing.queria.io/v1/gaps?lng=139.3952&lat=35.6713&industry=58&radius_m=3000&catchment_m=1000&key=qa_..."
+```
+
+地点から `radius_m`（既定 2,000、5,000 まで）の範囲の 250m メッシュごとに、メッシュの中心から `catchment_m`（既定 1,000、3,000 まで）以内の需要と、業種 `industry`（日本標準産業分類の中分類 2 桁）の店の数を数えます。もう 1 店出したときの 1 店あたりの需要（需要 ÷ (店の数 + 1)）の大きい順に、`limit` 件（既定 50）を返します。
+
+- 需要は `demand` で選びます。`population`（既定）・`population_under_15`・`population_15_64`・`population_65_over`・`households` で、中心が `catchment_m` 以内にある 250m メッシュの令和2年国勢調査の値の合計です。住む人だけを数えるので、通勤・通学の人や駅の乗降客は入りません
+- 店は `profile.mesh_250m_facility` の点のうち、位置が `catchment_m` 以内にあるものを数えます
+- 客も店も市区町村の境を越えて数えます。範囲の端のメッシュも、範囲の外の人と店を含めて数えます
+- 並べるのは `profile.mesh_250m` に行のある（人か店のある）メッシュだけで、需要が `min_demand`（既定 500）未満のものは外します
+- `national` は同じ表・同じ数え方で全国を数えた値（`profile.industry`）です。`national_ratio` は各メッシュの値を全国の 1 店あたりの需要で割った倍率です
+
+東京都心（新宿駅、飲食店）で `radius_m=5000&catchment_m=3000` のとき、読むメッシュは 3,090、店は 75,426 件で、data.queria.io から読んで 5.2 秒、ヒープ 48MB に収まりました。
 
 ## 計算方法
 

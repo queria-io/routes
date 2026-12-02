@@ -1,0 +1,144 @@
+import { meshCell, meshCode } from "@queria-io/routing";
+import { describe, expect, it } from "vitest";
+
+import { cellsWithin, type GapTable, rankGaps } from "../src/gaps";
+import { makeApp } from "../src/index";
+
+const CENTER = { lng: 139.3952, lat: 35.6713 };
+const cell = meshCell(250);
+/** 中心から東へ i 個、北へ j 個ずれた 250m メッシュの中心 */
+const at = (i: number, j: number) => ({
+  lng: (Math.floor(CENTER.lng / cell.lng) + i + 0.5) * cell.lng,
+  lat: (Math.floor(CENTER.lat / cell.lat) + j + 0.5) * cell.lat,
+});
+const codeAt = (i: number, j: number) => {
+  const p = at(i, j);
+  return meshCode([Math.floor(p.lng / cell.lng), Math.floor(p.lat / cell.lat)], 250);
+};
+
+describe("cellsWithin", () => {
+  it("keeps the meshes whose centers are within the radius", () => {
+    expect(cellsWithin(at(0, 0), 100)).toHaveLength(1);
+    // 東西 281m・南北 231m 隣のメッシュまで入る
+    expect(cellsWithin(at(0, 0), 300)).toHaveLength(5);
+  });
+});
+
+describe("rankGaps", () => {
+  // 西 (-4, 0) に 1,000 人と店 2 件、東 (4, 0) に 1,000 人で店なし、中心に 100 人
+  const demand = new Map([
+    [codeAt(-4, 0), 1000],
+    [codeAt(4, 0), 1000],
+    [codeAt(0, 0), 100],
+  ]);
+  const stores = [0, 1].map(() => ({
+    mesh_code: codeAt(-4, 0),
+    longitude: at(-4, 0).lng,
+    latitude: at(-4, 0).lat,
+  }));
+  const options = {
+    center: at(0, 0),
+    radius: 1500,
+    catchment: 500,
+    minDemand: 0,
+    nationalPerStore: 250,
+  };
+
+  it("ranks meshes by demand per store after one more store", () => {
+    const ranked = rankGaps(options, demand, stores);
+
+    expect(ranked.map((m) => m.mesh_code)).toEqual([codeAt(4, 0), codeAt(-4, 0), codeAt(0, 0)]);
+    expect(ranked[0]).toMatchObject({
+      rank: 1,
+      demand: 1000,
+      stores: 0,
+      per_store: null,
+      per_store_after_entry: 1000,
+      national_ratio: 4,
+    });
+    expect(ranked[1]).toMatchObject({
+      demand: 1000,
+      stores: 2,
+      per_store: 500,
+      per_store_after_entry: 333,
+    });
+  });
+
+  it("counts demand and stores across the edge of the area", () => {
+    // 範囲は中心のメッシュだけでも、商圏は 4 つ西 (1,124m) の人と店を数える
+    const ranked = rankGaps({ ...options, radius: 100, catchment: 1200 }, demand, stores);
+
+    expect(ranked).toEqual([expect.objectContaining({ demand: 2100, stores: 2 })]);
+  });
+
+  it("drops meshes below min_demand", () => {
+    const ranked = rankGaps({ ...options, minDemand: 500 }, demand, stores);
+
+    expect(ranked.map((m) => m.mesh_code)).not.toContain(codeAt(0, 0));
+  });
+});
+
+const table: GapTable = {
+  version: "area_profile-20261202-abcdef12",
+  demand: async (codes) => new Map(codes.includes(codeAt(0, 0)) ? [[codeAt(0, 0), 1200]] : []),
+  stores: async (_codes, industry) =>
+    industry === "58"
+      ? [{ mesh_code: codeAt(0, 0), longitude: CENTER.lng, latitude: CENTER.lat }]
+      : [],
+  industry: async (code) =>
+    code === "58"
+      ? {
+          industry_code: "58",
+          industry_name: "飲食料品小売業",
+          facility_count: 300,
+          population: 120_000,
+          population_under_15: 15_000,
+          population_15_64: 70_000,
+          population_65_over: 35_000,
+          households: 55_000,
+        }
+      : undefined,
+};
+const app = makeApp(
+  async () => {
+    throw new Error("unused");
+  },
+  undefined,
+  () => async () => table,
+);
+const env = { DATASET: "queria/routing", STATS_DATASET: "queria/area_profile" };
+const get = (query: string) => app.request(`/v1/gaps?${query}`, {}, env);
+
+describe("GET /v1/gaps", () => {
+  it("returns the ranked meshes with the national value", async () => {
+    const res = await get(`lng=${CENTER.lng}&lat=${CENTER.lat}&industry=58`);
+    const body = (await res.json()) as Record<string, unknown>;
+
+    expect(res.status).toBe(200);
+    expect(body).toMatchObject({
+      industry: { code: "58", name: "飲食料品小売業" },
+      demand: "population",
+      radius_m: 2000,
+      catchment_m: 1000,
+      national: { demand: 120_000, stores: 300, per_store: 400 },
+      total: 1,
+      meshes: [
+        { rank: 1, demand: 1200, stores: 1, per_store_after_entry: 600, national_ratio: 1.5 },
+      ],
+      source: { dataset: "queria/area_profile", version: "area_profile-20261202-abcdef12" },
+    });
+  });
+
+  it("rejects unknown industries and too wide areas", async () => {
+    expect((await get(`lng=${CENTER.lng}&lat=${CENTER.lat}&industry=99`)).status).toBe(404);
+    expect((await get(`lng=${CENTER.lng}&lat=${CENTER.lat}&industry=5`)).status).toBe(400);
+    expect(
+      (await get(`lng=${CENTER.lng}&lat=${CENTER.lat}&industry=58&radius_m=6000`)).status,
+    ).toBe(400);
+  });
+
+  it("answers only GET", async () => {
+    const res = await app.request("/v1/gaps", { method: "POST" }, env);
+    expect(res.status).toBe(405);
+  });
+});

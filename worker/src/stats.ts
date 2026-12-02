@@ -195,25 +195,30 @@ export const meshValuesOf = (shares: MeshShare[], rows: MeshRow[]): MeshValue[] 
 const mesh1Of = (file: DataFile) => /mesh1_code=(\d{4})/.exec(file.key)?.[1];
 
 /** 1 次メッシュごとに分けて mesh_code の順に並べた表から、メッシュコードの行を読む */
-const readRows = async <T extends { mesh_code: string }>(
+export const readRows = async <T extends { mesh_code: string }>(
   store: Store,
   files: DataFile[],
   codes: string[],
   columns: string[],
+  keep: (row: T) => boolean = () => true,
 ): Promise<T[]> => {
   const cache = typeof caches === "undefined" ? undefined : cacheApiFooterCache(caches.default);
   const wanted = new Set(codes);
   const groups = Map.groupBy(codes, (c) => c.slice(0, 4));
+  // ファイルは mesh_code の順に並ぶ。1 次メッシュの中では 2 次メッシュの行・列、3 次メッシュの行の順なので、
+  // 上 7 桁 (東西 10km・南北 1km の帯) ごとに最小・最大で行グループを絞って読み、要るメッシュだけ残す。
+  // まとめて最小・最大で読むと、南北に長い範囲では 1 次メッシュの東西いっぱいの行まで読む
   const read = async (file: DataFile, group: string[]) => {
-    const sorted = group.toSorted();
-    // ファイルは mesh_code の順に並ぶので、行グループの最小・最大で読む範囲を絞ってから、要るメッシュだけ残す
-    const rows = await readWhere<T>(
-      await openParquet(store, file, { cache }),
-      "mesh_code",
-      { gte: sorted[0], lte: sorted.at(-1)! },
-      columns,
+    const parquet = await openParquet(store, file, { cache });
+    const strips = Map.groupBy(group.toSorted(), (c) => c.slice(0, 7));
+    const rows = await Promise.all(
+      [...strips.values()].map(async (strip) =>
+        (
+          await readWhere<T>(parquet, "mesh_code", { gte: strip[0], lte: strip.at(-1)! }, columns)
+        ).filter((r) => wanted.has(r.mesh_code) && keep(r)),
+      ),
     );
-    return rows.filter((r) => wanted.has(r.mesh_code));
+    return rows.flat();
   };
   const parts = files.every(mesh1Of)
     ? files.flatMap((f) => {
