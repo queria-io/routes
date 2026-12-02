@@ -231,21 +231,21 @@ export const fromMeshDataset = (dataset: string, options: HttpOptions = {}): Loa
   return async (waitUntil) => {
     const v: Version = await main.current();
     waitUntil?.(main.refresh().catch(console.error));
-    const filesOf = (table: string) => {
-      const files = tableFiles(v, table);
-      if (!files) throw new Unavailable(`${table} is missing`);
-      return files;
-    };
-    const meshFiles = filesOf(MESH_TABLE);
-    const pointFiles = filesOf(FACILITY_TABLE);
+    const meshFiles = tableFiles(v, MESH_TABLE);
+    if (!meshFiles) throw new Unavailable(`${MESH_TABLE} is missing`);
+    // 施設の点の表は facilities を求められたときだけ読む。無いバージョンでも census と meshes は返す
+    const pointFiles = tableFiles(v, FACILITY_TABLE);
     const meshColumns = ["mesh_code", ...CENSUS_COLUMNS, ...FACILITY_COLUMNS];
     const pointColumns = ["mesh_code", "longitude", "latitude", "category"];
     return {
       version: versionName(v, dataset.split("/").at(-1)!),
       rows: async (codes) =>
         codes.length ? readRows<MeshRow>(store, meshFiles, codes, meshColumns) : [],
-      points: async (codes) =>
-        codes.length ? readRows<FacilityPoint>(store, pointFiles, codes, pointColumns) : [],
+      points: async (codes) => {
+        if (!codes.length) return [];
+        if (!pointFiles) throw new Unavailable(`${FACILITY_TABLE} is missing`);
+        return readRows<FacilityPoint>(store, pointFiles, codes, pointColumns);
+      },
     };
   };
 };
