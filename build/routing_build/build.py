@@ -29,8 +29,9 @@ def tile_of(lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
     x = np.floor((lon + 180) / 360 * n).astype(np.int64)
     r = np.radians(lat)
     y = np.floor((1 - np.log(np.tan(r) + 1 / np.cos(r)) / math.pi) / 2 * n).astype(np.int64)
-    ids = {(a, b): zxy_to_tileid(ZOOM, a, b) for a, b in set(zip(x.tolist(), y.tolist()))}
-    return np.array([ids[(a, b)] for a, b in zip(x.tolist(), y.tolist())], dtype=np.int64)
+    cells, inverse = np.unique(x * n + y, return_inverse=True)
+    ids = np.array([zxy_to_tileid(ZOOM, int(c // n), int(c % n)) for c in cells], dtype=np.int64)
+    return ids[inverse]
 
 
 def read(edges_path: str, nodes_path: str):
@@ -54,7 +55,7 @@ def number_nodes(nodes):
     lon, lat = nodes["longitude"], nodes["latitude"]
     tile = tile_of(lon, lat)
     order = np.lexsort((lon, lat, tile))
-    local = np.empty(len(order), dtype=np.int64)
+    local = np.empty(len(order), dtype=np.int32)
     starts = np.r_[0, np.flatnonzero(np.diff(tile[order])) + 1]
     ends = np.r_[starts[1:], len(order)]
     local[order] = np.arange(len(order)) - np.repeat(starts, ends - starts)
@@ -64,7 +65,7 @@ def number_nodes(nodes):
 def rows_of(node_id: np.ndarray, ids) -> np.ndarray:
     """Row numbers of node IDs in the node table."""
     by_id = np.argsort(node_id, kind="stable")
-    return by_id[np.searchsorted(node_id, np.asarray(ids), sorter=by_id)]
+    return by_id[np.searchsorted(node_id, np.asarray(ids), sorter=by_id)].astype(np.int32)
 
 
 def arcs(edges, profile: str):
@@ -79,7 +80,7 @@ def arcs(edges, profile: str):
         fwd = bwd = ok
         seconds = length * 60 / (WALK_M_PER_MIN if profile == "walk" else BIKE_M_PER_MIN)
         start = np.ones(len(length), dtype=bool)
-    time = np.minimum(np.round(seconds * 10), MAX_TIME).astype(np.int64)
+    time = np.minimum(np.round(seconds * 10), MAX_TIME).astype(np.uint16)
     a, b = edges["_from"], edges["_to"]
     tail = np.r_[a[fwd], b[bwd]]
     head = np.r_[b[fwd], a[bwd]]
@@ -87,7 +88,8 @@ def arcs(edges, profile: str):
 
 
 def section(n, tail_local, head_ref, time, start):
-    order = np.lexsort((head_ref, tail_local))
+    # Every field is a key, so the order does not depend on the order the edges were read in
+    order = np.lexsort((start, time, head_ref, tail_local))
     first = np.searchsorted(tail_local[order], np.arange(n + 1), side="left").astype("<u4")
     return b"".join([
         np.uint32(len(order)).tobytes(),
