@@ -132,6 +132,8 @@ describe("GET /v1/gaps", () => {
   it("rejects unknown industries and too wide areas", async () => {
     expect((await get(`lng=${CENTER.lng}&lat=${CENTER.lat}&industry=99`)).status).toBe(404);
     expect((await get(`lng=${CENTER.lng}&lat=${CENTER.lat}&industry=5`)).status).toBe(400);
+    expect((await get(`lng=${CENTER.lng}&lat=${CENTER.lat}&industry=767`)).status).toBe(400);
+    expect((await get(`lng=${CENTER.lng}&lat=${CENTER.lat}&industry=7671`)).status).toBe(404);
     expect(
       (await get(`lng=${CENTER.lng}&lat=${CENTER.lat}&industry=58&radius_m=6000`)).status,
     ).toBe(400);

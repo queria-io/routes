@@ -64,7 +64,7 @@ export const CENSUS_COLUMNS = [
   "census_elderly_couple_households",
 ] as const;
 
-/** 按分して合計する施設の件数の列 (overturemaps の place を 250m メッシュで数えたもの) */
+/** 按分して合計する施設の件数の列 (Queria の poi の営業中の店舗・施設を 250m メッシュで数えたもの) */
 export const FACILITY_COLUMNS = [
   "facility_count",
   "food_count",

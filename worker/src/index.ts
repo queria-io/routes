@@ -41,7 +41,11 @@ const ATTRIBUTION = ["© OpenStreetMap contributors", "出典: 国土地理院 (
 const CENSUS_ATTRIBUTION = [
   "出典: 政府統計の総合窓口 (e-Stat)、総務省統計局「令和2年国勢調査」250m メッシュ統計",
 ];
-const FACILITY_ATTRIBUTION = ["© Overture Maps Foundation", "© OpenStreetMap contributors"];
+const FACILITY_ATTRIBUTION = [
+  "出典: Queria の poi (自治体の営業許可の台帳・公的な施設一覧・AllThePlaces を突き合わせたもの)",
+  "© Overture Maps Foundation",
+  "© OpenStreetMap contributors",
+];
 
 /** stats に指定できるもの。カンマで区切って複数指定できる */
 const STATS = ["census", "facilities", "meshes"] as const;
@@ -273,7 +277,7 @@ export const makeApp = (
               .optional()
               .openapi({
                 description:
-                  "到達圏の中の Overture Maps の施設の件数。到達圏に丸ごと入る 250m メッシュはメッシュの件数を足し、端のメッシュは施設の位置が到達圏に入るかで数える。facility_count は全体、ほかは飲食・食料品・買い物・医療・教育",
+                  "到達圏の中の営業中の店舗・施設の件数 (Queria の poi)。到達圏に丸ごと入る 250m メッシュはメッシュの件数を足し、端のメッシュは施設の位置が到達圏に入るかで数える。facility_count は全体、ほかは飲食・食料品・買い物・医療・教育",
               }),
             meshes: z
               .array(
@@ -646,7 +650,7 @@ export const makeApp = (
       "地点から radius_m の範囲の 250m メッシュを、需要に対して業種の店が少ない順に並べる (空隙分析)。",
       "メッシュごとに、中心から catchment_m 以内の需要 (国勢調査の人口・年齢区分・世帯数) と業種の店の数を数え、もう 1 店出したときの 1 店あたりの需要 (需要 ÷ (店の数 + 1)) の大きい順に返す。",
       "客も店も市区町村の境を越えて数える。需要は住む人だけで、通勤・通学の人や駅の乗降客は入らない。",
-      "店は Overture Maps の店舗・施設を日本標準産業分類の中分類に当てたもの。",
+      "店は Queria の poi (自治体の台帳・公的な施設一覧・公式の店舗一覧・Overture Maps を突き合わせたもの) の営業中の店舗・施設。",
       `radius_m は ${GAP_LIMITS.radius}、catchment_m は ${GAP_LIMITS.catchment} まで。`,
     ].join(""),
     request: {
@@ -655,11 +659,14 @@ export const makeApp = (
         lat: z.coerce.number().min(20).max(46).openapi({ example: 35.6713 }),
         industry: z
           .string()
-          .regex(/^\d{2}$/, "日本標準産業分類の中分類 (2 桁) で指定してください")
+          .regex(
+            /^(\d{2}|\d{4})$/,
+            "日本標準産業分類の中分類 (2 桁) か細分類 (4 桁) で指定してください",
+          )
           .openapi({
             example: "58",
             description:
-              "日本標準産業分類 (第14回改定) の中分類 (2 桁)。例: 58 飲食料品小売業、76 飲食店、77 持ち帰り・配達飲食サービス業、78 洗濯・理容・美容・浴場業、82 その他の教育，学習支援業、83 医療業、85 社会保険・社会福祉・介護事業",
+              "日本標準産業分類の中分類 (2 桁) か細分類 (4 桁、平成25年改定)。例: 58 飲食料品小売業、76 飲食店、7671 喫茶店、5891 コンビニエンスストア、7841 一般公衆浴場業、8231 学習塾、83 医療業、85 社会保険・社会福祉・介護事業。細分類は店名や台帳の業種から決まる店だけを数えるので、中分類より少なく数える",
           }),
         radius_m: z.coerce.number().int().min(250).max(GAP_LIMITS.radius).default(2000),
         catchment_m: z.coerce
