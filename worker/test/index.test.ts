@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { memoryNetwork, twoWay } from "../../js/test/fixture";
 import { meshCell, meshCode } from "@queria-io/routing";
-import { listingMinutes, type Load, type LoadStats, makeApp } from "../src/index";
+import { type Load, type LoadStats, makeApp } from "../src/index";
 
 /** 東西に 100m おきの 40 個の節点を結ぶ道。徒歩で 1 区間 75 秒 (分速 80m) */
 const ORIGIN = { lng: 139.4385, lat: 35.7108 };
@@ -54,6 +54,22 @@ type Body = {
 const json = async (res: Response): Promise<Body> => (await res.json()) as Body;
 
 describe("GET /v1/isochrone", () => {
+  it("scales the walk by walk_speed, and limits minutes by the distance", async () => {
+    const res = await get(
+      `lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=10&walk_speed=40&slope=false`,
+    );
+    const body = await json(res);
+    // 分速 40m の 10 分は分速 80m の 5 分と同じ東西 400m ずつ
+    const xs = body.geometry.coordinates[0][0].map(([x]) => x);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(0.008);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeLessThan(0.011);
+    expect(body.properties).toMatchObject({ slope: false, walk_speed: 40 });
+
+    const fast = await get(`lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=45&walk_speed=120`);
+    expect(fast.status).toBe(400);
+    expect((await json(fast)).error.message).toContain("40 分まで");
+  });
+
   it("returns the area as a GeoJSON feature with its source", async () => {
     const res = await get(`lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=5`);
     const body = await json(res);
@@ -209,7 +225,8 @@ const east = (m: number) => ({
 
 type MatrixBody = {
   minutes: (number | null)[][];
-  listing_minutes?: (number | null)[][];
+  slope?: boolean;
+  walk_speed?: number;
   sources: ({ lng: number; lat: number; distance_m: number } | null)[];
   targets: unknown[];
   max_minutes: number;
@@ -218,31 +235,23 @@ type MatrixBody = {
 };
 
 describe("POST /v1/matrix", () => {
-  it("returns minutes between every source and target, and walking minutes for listings", async () => {
-    const res = await post({
-      sources: [east(0), east(-300)],
-      targets: [east(410), east(-1000)],
-      listing: true,
-    });
+  it("returns minutes between every source and target", async () => {
+    const res = await post({ sources: [east(0), east(-300)], targets: [east(410), east(-1000)] });
     const body = (await res.json()) as MatrixBody;
 
     expect(res.status).toBe(200);
-    // 410m は 5.125 分。規約の表示は 6 分
+    // 410m は 5.125 分
     expect(body.minutes).toEqual([
       [5.1, 12.5],
       [8.9, 8.8],
     ]);
-    expect(body.listing_minutes).toEqual([
-      [6, 13],
-      [9, 9],
-    ]);
-    expect(body.max_minutes).toBe(60);
+    expect(body).toMatchObject({ max_minutes: 60, slope: true, walk_speed: 80 });
     expect(body.sources[0]).toMatchObject({ distance_m: 0 });
     expect(body.source).toMatchObject({ dataset: "queria/routing" });
   });
 
-  it("takes walking minutes for listings from the road distance, not from the slope", async () => {
-    // 坂で徒歩が 2 倍かかる道。listing_minutes は坂を入れない徒歩 (walk_flat) の時間から求める
+  it("reads the walk without slopes when slope is false, and scales minutes by walk_speed", async () => {
+    // 坂で徒歩が 2 倍かかる道。slope: false なら坂を入れない徒歩 (walk_flat) を読む
     const { network: uphill } = memoryNetwork(
       lon,
       lon.map(() => ORIGIN.lat),
@@ -255,30 +264,27 @@ describe("POST /v1/matrix", () => {
       }),
       loadStats,
     );
-    const res = await slopes.request(
-      "/v1/matrix",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sources: [east(0)], targets: [east(410)], listing: true }),
-      },
-      env,
-    );
-    const body = (await res.json()) as MatrixBody;
+    const ask = async (body: object) =>
+      (await (
+        await slopes.request(
+          "/v1/matrix",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ sources: [east(0)], targets: [east(410)], ...body }),
+          },
+          env,
+        )
+      ).json()) as MatrixBody;
 
-    expect(body.minutes).toEqual([[10.3]]);
-    expect(body.listing_minutes).toEqual([[6]]);
-  });
-
-  it("rounds walking minutes for listings up, but not a float error", () => {
-    expect([
-      listingMinutes(5 + 1e-9),
-      // 400.4m (区間ごとの丸めのずれ) は 5 分
-      listingMinutes(400.4 / 80),
-      listingMinutes(5.01),
-      listingMinutes(0),
-      listingMinutes(null),
-    ]).toEqual([5, 5, 6, 0, null]);
+    expect((await ask({})).minutes).toEqual([[10.3]]);
+    expect((await ask({ slope: false })).minutes).toEqual([[5.1]]);
+    // 分速 40m なら 2 倍。上限は道のり (分速 80m で 60 分) で決まるので 120 分になる
+    expect(await ask({ slope: false, walk_speed: 40 })).toMatchObject({
+      minutes: [[10.3]],
+      max_minutes: 120,
+      walk_speed: 40,
+    });
   });
 
   it("leaves pairs beyond max_minutes and points away from roads empty", async () => {
@@ -293,16 +299,13 @@ describe("POST /v1/matrix", () => {
     expect(body.sources[1]).toBeNull();
   });
 
-  it("gives listing minutes only on foot and when asked", async () => {
+  it("leaves slope and walk_speed out of a car's answer", async () => {
     const car = (await (
-      await post({ sources: [east(0)], targets: [east(200)], mode: "car", listing: true })
-    ).json()) as MatrixBody;
-    const walk = (await (
-      await post({ sources: [east(0)], targets: [east(200)] })
+      await post({ sources: [east(0)], targets: [east(200)], mode: "car" })
     ).json()) as MatrixBody;
 
-    expect(car.listing_minutes).toBeUndefined();
-    expect(walk.listing_minutes).toBeUndefined();
+    expect(car.slope).toBeUndefined();
+    expect(car.walk_speed).toBeUndefined();
   });
 
   it("checks the key of a POST", async () => {
