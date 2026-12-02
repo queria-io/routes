@@ -1,6 +1,7 @@
 // 到達圏の中の人口・世帯・施設 (stats)。Queria の area_profile データセットの profile.mesh_250m (国勢調査の 250m メッシュ
 // ごとの人口と世帯、施設の件数) を、到達圏が重なる面積の割合 (@queria-io/routing の meshShares) で按分して合計する。
-// メッシュの中では人が一様に住んでいると仮定する
+// メッシュの中では人が一様に住んでいると仮定する。施設は按分せず、到達圏の端のメッシュだけ profile.mesh_250m_facility の
+// 点が到達圏に入るかで数える
 import {
   cacheApiFooterCache,
   type DataFile,
@@ -13,11 +14,12 @@ import {
   tableFiles,
   type Version,
 } from "@queria-io/fdl-js";
-import type { MeshShare } from "@queria-io/routing";
+import type { MeshShare, MultiPolygon } from "@queria-io/routing";
 
 import { Unavailable, versionName } from "./source";
 
 export const MESH_TABLE = "profile.mesh_250m";
+export const FACILITY_TABLE = "profile.mesh_250m_facility";
 
 /**
  * 按分して合計する国勢調査の列。応答では census_ を外した名前で返す。年齢は 0〜14・15〜64・65 以上・75 以上・
@@ -76,8 +78,23 @@ type Column = (typeof CENSUS_COLUMNS)[number] | (typeof FACILITY_COLUMNS)[number
 
 export type MeshRow = { mesh_code: string } & Partial<Record<Column, number | bigint | null>>;
 
-/** メッシュの表。rows はメッシュコードの行を返す (行の無いメッシュは人口も施設も 0) */
-export type MeshTable = { version: string; rows: (codes: string[]) => Promise<MeshRow[]> };
+/** 店舗・施設 1 件。category は food・grocery・shopping・medical・education か、どれでもなければ null */
+export type FacilityPoint = {
+  mesh_code: string;
+  longitude: number;
+  latitude: number;
+  category: string | null;
+};
+
+/**
+ * メッシュの表。rows はメッシュコードの行を返す (行の無いメッシュは人口も施設も 0)。
+ * points はメッシュコードの店舗・施設の点を返す
+ */
+export type MeshTable = {
+  version: string;
+  rows: (codes: string[]) => Promise<MeshRow[]>;
+  points: (codes: string[]) => Promise<FacilityPoint[]>;
+};
 
 export type LoadMeshes = (waitUntil?: (p: Promise<unknown>) => void) => Promise<MeshTable>;
 
@@ -107,12 +124,46 @@ const byCodeOf = (rows: MeshRow[]) => new Map(rows.map((r) => [r.mesh_code, r]))
 export const censusOf = (shares: MeshShare[], rows: MeshRow[]): Sums =>
   sumOf(shares, byCodeOf(rows), CENSUS_COLUMNS, (c) => c.replace(/^census_/, ""));
 
+/** 点が多角形の中にあるか (偶奇の規則。MultiPolygon の多角形は重ならないので、穴も含めて全部の環で数える) */
+export const insideArea = (area: MultiPolygon, [px, py]: readonly [number, number]): boolean =>
+  area.coordinates.flat().reduce(
+    (odd, ring) =>
+      ring.reduce((o, [x, y], i) => {
+        const [nx, ny] = ring[(i + 1) % ring.length];
+        return y > py !== ny > py && px < ((nx - x) * (py - y)) / (ny - y) + x ? !o : o;
+      }, odd),
+    false,
+  );
+
+/** 到達圏の端 (一部だけ重なる) のメッシュ。施設はこのメッシュの点だけを読む */
+export const edgeMeshes = (shares: MeshShare[]): string[] =>
+  shares.filter((s) => s.share < 1).map((s) => s.code);
+
 /**
- * 施設の件数に重なる割合を掛けて合計し、整数に丸める。メッシュの中で施設が一様にあると仮定するので、
- * 端のメッシュの分は概数になる。meshes は施設の件数の行があるメッシュの数
+ * 施設の件数。到達圏に丸ごと入るメッシュは profile.mesh_250m の件数を足し、端のメッシュは点 (points) のうち
+ * 到達圏に入るものを数える。meshes は施設の件数の行があるメッシュの数
  */
-export const facilitiesOf = (shares: MeshShare[], rows: MeshRow[]): Sums =>
-  sumOf(shares, byCodeOf(rows), FACILITY_COLUMNS, (c) => c);
+export const facilitiesOf = (
+  shares: MeshShare[],
+  rows: MeshRow[],
+  points: FacilityPoint[],
+  area: MultiPolygon,
+): Sums => {
+  const byCode = byCodeOf(rows);
+  const inner = sumOf(
+    shares.filter((s) => s.share >= 1),
+    byCode,
+    FACILITY_COLUMNS,
+    (c) => c,
+  );
+  const edge = new Set(edgeMeshes(shares));
+  const counted = points
+    .filter((p) => edge.has(p.mesh_code) && insideArea(area, [p.longitude, p.latitude]))
+    .flatMap((p) => ["facility_count", ...(p.category ? [`${p.category}_count`] : [])]);
+  const count = (c: string) => inner[c] + counted.filter((k) => k === c).length;
+  const meshes = shares.filter((s) => byCode.get(s.code)?.facility_count != null).length;
+  return { ...Object.fromEntries(FACILITY_COLUMNS.map((c) => [c, count(c)])), meshes };
+};
 
 /** 地図に塗るための、メッシュごとの重なる割合と値 (按分する前の値) */
 export type MeshValue = {
@@ -143,18 +194,24 @@ export const meshValuesOf = (shares: MeshShare[], rows: MeshRow[]): MeshValue[] 
 /** 1 次メッシュ (上 4 桁) ごとに分けて書いたファイルの、その 1 次メッシュ。分けていなければ undefined */
 const mesh1Of = (file: DataFile) => /mesh1_code=(\d{4})/.exec(file.key)?.[1];
 
-const readRows = async (store: Store, files: DataFile[], codes: string[]): Promise<MeshRow[]> => {
+/** 1 次メッシュごとに分けて mesh_code の順に並べた表から、メッシュコードの行を読む */
+const readRows = async <T extends { mesh_code: string }>(
+  store: Store,
+  files: DataFile[],
+  codes: string[],
+  columns: string[],
+): Promise<T[]> => {
   const cache = typeof caches === "undefined" ? undefined : cacheApiFooterCache(caches.default);
   const wanted = new Set(codes);
   const groups = Map.groupBy(codes, (c) => c.slice(0, 4));
   const read = async (file: DataFile, group: string[]) => {
     const sorted = group.toSorted();
     // ファイルは mesh_code の順に並ぶので、行グループの最小・最大で読む範囲を絞ってから、要るメッシュだけ残す
-    const rows = await readWhere<MeshRow>(
+    const rows = await readWhere<T>(
       await openParquet(store, file, { cache }),
       "mesh_code",
       { gte: sorted[0], lte: sorted.at(-1)! },
-      ["mesh_code", ...CENSUS_COLUMNS, ...FACILITY_COLUMNS],
+      columns,
     );
     return rows.filter((r) => wanted.has(r.mesh_code));
   };
@@ -167,18 +224,28 @@ const readRows = async (store: Store, files: DataFile[], codes: string[]): Promi
   return (await Promise.all(parts)).flat();
 };
 
-/** Queria のデータセットの refs/heads/main が指すバージョンの profile.mesh_250m を読む */
+/** Queria のデータセットの refs/heads/main が指すバージョンの profile.mesh_250m と profile.mesh_250m_facility を読む */
 export const fromMeshDataset = (dataset: string, options: HttpOptions = {}): LoadMeshes => {
   const store = httpStore(`https://data.queria.io/datasets/${dataset}/`, options);
   const main = openRef(store, "refs/heads/main");
   return async (waitUntil) => {
     const v: Version = await main.current();
     waitUntil?.(main.refresh().catch(console.error));
-    const files = tableFiles(v, MESH_TABLE);
-    if (!files) throw new Unavailable(`${MESH_TABLE} is missing`);
+    const filesOf = (table: string) => {
+      const files = tableFiles(v, table);
+      if (!files) throw new Unavailable(`${table} is missing`);
+      return files;
+    };
+    const meshFiles = filesOf(MESH_TABLE);
+    const pointFiles = filesOf(FACILITY_TABLE);
+    const meshColumns = ["mesh_code", ...CENSUS_COLUMNS, ...FACILITY_COLUMNS];
+    const pointColumns = ["mesh_code", "longitude", "latitude", "category"];
     return {
       version: versionName(v, dataset.split("/").at(-1)!),
-      rows: (codes) => (codes.length ? readRows(store, files, codes) : Promise.resolve([])),
+      rows: async (codes) =>
+        codes.length ? readRows<MeshRow>(store, meshFiles, codes, meshColumns) : [],
+      points: async (codes) =>
+        codes.length ? readRows<FacilityPoint>(store, pointFiles, codes, pointColumns) : [],
     };
   };
 };

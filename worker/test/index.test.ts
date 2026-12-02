@@ -15,7 +15,7 @@ const { network } = memoryNetwork(
   twoWay(lon.slice(1).map((_, i) => [i, i + 1, 75])),
 );
 const load: Load = async () => ({ version: "routing-20261202-abcdef12", network: () => network });
-/** 中心の 250m メッシュに 1,000 人・400 世帯が住む */
+/** 中心の 250m メッシュに 1,000 人・400 世帯が住み、中心に飲食店が 1 件ある */
 const centerMesh = meshCode(
   [Math.floor(ORIGIN.lng / meshCell(250).lng), Math.floor(ORIGIN.lat / meshCell(250).lat)],
   250,
@@ -34,6 +34,10 @@ const loadStats: LoadStats = async () => ({
             food_count: 8n,
           },
         ]
+      : [],
+  points: async (codes) =>
+    codes.includes(centerMesh)
+      ? [{ mesh_code: centerMesh, longitude: ORIGIN.lng, latitude: ORIGIN.lat, category: "food" }]
       : [],
 });
 const app = makeApp(load, loadStats);
@@ -103,8 +107,9 @@ describe("GET /v1/isochrone", () => {
 
     expect(res.status).toBe(200);
     expect(stats.census).toBeUndefined();
-    expect(stats.facilities.facility_count).toBeGreaterThan(0);
-    expect(stats.facilities.facility_count).toBeLessThan(20);
+    // 中心のメッシュは端なので、件数を按分せず中の点を数える
+    expect(stats.facilities.facility_count).toBe(1);
+    expect(stats.facilities.food_count).toBe(1);
     expect(stats.facilities.meshes).toBe(1);
     const center = stats.meshes.find((m) => m.mesh_code === centerMesh);
     expect(center?.population).toBe(1000);

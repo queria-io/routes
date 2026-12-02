@@ -14,6 +14,7 @@ import { fromDataset, type Loaded, Unavailable } from "./source";
 import {
   CENSUS_COLUMNS,
   censusOf,
+  edgeMeshes,
   FACILITY_COLUMNS,
   facilitiesOf,
   fromMeshDataset,
@@ -24,7 +25,7 @@ import {
 export type Env = {
   /** 経路タイルのデータセット (handle/name)。data.queria.io/datasets/<DATASET>/ から読む */
   DATASET: string;
-  /** stats の 250m メッシュの人口のデータセット (handle/name)。profile.mesh_250m を読む (src/stats.ts) */
+  /** stats の 250m メッシュのデータセット (handle/name)。profile.mesh_250m と profile.mesh_250m_facility を読む (src/stats.ts) */
   STATS_DATASET: string;
   /** data.queria.io (Queria の data-gateway)。無ければふつうの fetch で読む */
   DATA_GATEWAY?: Fetcher;
@@ -250,7 +251,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
               .optional()
               .openapi({
                 description:
-                  "Overture Maps の施設を 250m メッシュで数えた件数を、到達圏が重なる面積の割合で按分した合計 (メッシュの中では一様にあると仮定するので、端のメッシュの分は概数)。facility_count は全体、ほかは飲食・食料品・買い物・医療・教育",
+                  "到達圏の中の Overture Maps の施設の件数。到達圏に丸ごと入る 250m メッシュはメッシュの件数を足し、端のメッシュは施設の位置が到達圏に入るかで数える。facility_count は全体、ほかは飲食・食料品・買い物・医療・教育",
               }),
             meshes: z
               .array(
@@ -320,7 +321,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
             type: "string",
             example: "census,facilities",
             description:
-              "カンマ区切りで指定する。census: 到達圏の中の人口・男女・年齢区分・世帯の人員と種類 (令和2年国勢調査の 250m メッシュを重なる面積で按分)。facilities: 施設の件数 (同じく按分)。meshes: 重なる 250m メッシュごとの割合と値。指定しても 1 回と数える",
+              "カンマ区切りで指定する。census: 到達圏の中の人口・男女・年齢区分・世帯の人員と種類 (令和2年国勢調査の 250m メッシュを重なる面積で按分)。facilities: 到達圏の中の施設の件数。meshes: 重なる 250m メッシュごとの割合と値。指定しても 1 回と数える",
           }),
       }),
     },
@@ -337,7 +338,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     },
   });
 
-  /** 到達圏が重なる 250m メッシュの値を按分して合計する。読むのは 1 回で、指定された stats だけを返す */
+  /** 到達圏が重なる 250m メッシュの値を按分して合計する (施設は端のメッシュの点を数える)。指定された stats だけを返す */
   const statsIn = async (
     env: Env,
     area: Parameters<typeof meshShares>[0],
@@ -349,7 +350,10 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     };
     const table = await loadStats(env, waitUntil).catch(unavailable);
     const shares = meshShares(area, 250);
-    const rows = await table.rows(shares.map((s) => s.code)).catch(unavailable);
+    const [rows, points] = await Promise.all([
+      table.rows(shares.map((s) => s.code)),
+      asked.includes("facilities") ? table.points(edgeMeshes(shares)) : [],
+    ]).catch(unavailable);
     const source = (attribution: string[]) => ({
       dataset: env.STATS_DATASET,
       version: table.version,
@@ -360,7 +364,10 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         census: { ...censusOf(shares, rows), source: source(CENSUS_ATTRIBUTION) },
       }),
       ...(asked.includes("facilities") && {
-        facilities: { ...facilitiesOf(shares, rows), source: source(FACILITY_ATTRIBUTION) },
+        facilities: {
+          ...facilitiesOf(shares, rows, points, area),
+          source: source(FACILITY_ATTRIBUTION),
+        },
       }),
       ...(asked.includes("meshes") && { meshes: meshValuesOf(shares, rows) }),
     };
