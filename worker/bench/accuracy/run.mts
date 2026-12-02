@@ -7,11 +7,10 @@ import { fromDataset } from "../../src/source";
 import { censusOf, fromMeshDataset } from "../../src/stats";
 
 // API と同じ格子の間隔
-const SPACING: Record<string, number> = { walk: 30, bike: 30, car: 50 };
+const SPACING: Record<string, number> = { walk: 30, car: 50 };
 const CASES = [
   { mode: "walk", minutes: 10 },
   { mode: "walk", minutes: 15 },
-  { mode: "bike", minutes: 10 },
   { mode: "car", minutes: 10 },
 ];
 
