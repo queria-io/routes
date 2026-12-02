@@ -1,5 +1,5 @@
 // 経路タイルの置き場。Queria の routing データセット (FDL のリポジトリ) の refs/heads/main が指すバージョンの
-// main.tiles (アーカイブごとに name と asset の sha256) を読み、PMTiles をアセットから HTTP の Range で読む。
+// main.tiles (アーカイブごとに name とアセットの sha256) を読み、PMTiles をアセットから HTTP の Range で読む。
 // 経路タイルを作り直して main が進めば、デプロイなしで読む先が切り替わる
 import {
   type HttpOptions,
@@ -33,12 +33,12 @@ const archives = async (store: Store, v: Version): Promise<Map<string, string>> 
   if (!files) throw new Unavailable(`${TILES_TABLE} is missing`);
   const rows = await Promise.all(
     files.map(async (f) =>
-      readRows<{ name: string; asset: string }>(await openParquet(store, f), {
-        columns: ["name", "asset"],
+      readRows<{ name: string; sha256: string }>(await openParquet(store, f), {
+        columns: ["name", "sha256"],
       }),
     ),
   );
-  return new Map(rows.flat().map((r) => [r.name, r.asset]));
+  return new Map(rows.flat().map((r) => [r.name, r.sha256]));
 };
 
 /**
