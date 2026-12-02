@@ -47,6 +47,36 @@ describe("isochrone", () => {
 
     expect(cells.length).toBeGreaterThan(2);
   });
+
+  it("paints the road around the center when neither end is within the limit", async () => {
+    // A 900 m road (11.25 minutes on foot) with the center in the middle. 2 minutes reach 160 m each way
+    const lon = line([-450, 450], 1);
+    const { network } = memoryNetwork(lon, lon.map(() => ORIGIN.lat), twoWay([[0, 1, 675]]));
+    const deg = 0.0001;
+    const xs = (await isochrone(network, { center: ORIGIN, minutes: 2, deg })).map(([cx]) => cx);
+    const at = (m: number) => Math.floor(line([m], 1)[0] / deg);
+
+    expect(xs).toContain(at(0));
+    expect(xs).toContain(at(-150));
+    expect(xs).toContain(at(150));
+    expect(xs).not.toContain(at(-250));
+  });
+
+  it("paints a one-way road from the center back to where it can be entered", async () => {
+    // One-way 0 → 1, 1 km in 1 minute. The center is 100 m before node 1. Coming in, half a
+    // minute reaches 500 m back up the road; nothing beyond the center counts
+    const lon = line([0, 1000], 1);
+    const center = { lng: line([900], 1)[0], lat: ORIGIN.lat };
+    const { network } = memoryNetwork(lon, lon.map(() => ORIGIN.lat), [{ from: 0, to: 1, seconds: 60 }]);
+    const deg = 0.0001;
+    const xs = (await isochrone(network, { center, minutes: 0.5, deg })).map(([cx]) => cx);
+    const at = (m: number) => Math.floor(line([m], 1)[0] / deg);
+
+    expect(xs).toContain(at(900));
+    expect(xs).toContain(at(500));
+    expect(xs).not.toContain(at(300));
+    expect(xs).not.toContain(at(950));
+  });
 });
 
 /*
