@@ -81,5 +81,9 @@ export function arcIndex(network: Network, tile: number, g: ProfileTile): Promis
   if (hit) return hit;
   const index = build(network, tile, g);
   built.set(g, index);
+  // A build that fails (a node tile could not be read) is built again on the next use
+  index.catch(() => {
+    if (built.get(g) === index) built.delete(g);
+  });
   return index;
 }

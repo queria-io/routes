@@ -166,10 +166,12 @@ describe("POST /v1/matrix", () => {
   it("rounds walking minutes for listings up, but not a float error", () => {
     expect([
       listingMinutes(5 + 1e-9),
+      // 400.4m (区間ごとの丸めのずれ) は 5 分
+      listingMinutes(400.4 / 80),
       listingMinutes(5.01),
       listingMinutes(0),
       listingMinutes(null),
-    ]).toEqual([5, 6, 0, null]);
+    ]).toEqual([5, 5, 6, 0, null]);
   });
 
   it("leaves pairs beyond max_minutes and points away from roads empty", async () => {
@@ -219,5 +221,29 @@ describe("POST /v1/matrix", () => {
     ).toBe(400);
     expect((await post({ sources: [], targets: [east(0)] })).status).toBe(400);
     expect((await app.request("/v1/matrix", {}, env)).status).toBe(405);
+  });
+
+  it("refuses a body that is not JSON as an invalid request", async () => {
+    const res = await app.request(
+      "/v1/matrix",
+      { method: "POST", body: "{", headers: { "Content-Type": "application/json" } },
+      env,
+    );
+
+    expect(res.status).toBe(400);
+    expect((await json(res)).error.code).toBe("invalid_request");
+  });
+});
+
+describe("other paths", () => {
+  it("answers 404 without checking the key", async () => {
+    let checked = false;
+    const KEYS = {
+      check: async () => ((checked = true), { ok: true as const, tier: "free" as const }),
+    };
+    const res = await app.request("/v1/isochrones", {}, { ...env, KEYS });
+
+    expect(res.status).toBe(404);
+    expect(checked).toBe(false);
   });
 });

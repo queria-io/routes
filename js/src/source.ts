@@ -20,7 +20,8 @@ export function tileAt(lon: number, lat: number): number {
 
 /**
  * Each tile is read once; later calls share the same promise. When the tiles kept pass
- * `maxBytes`, the least recently asked for are let go (a search keeps the tiles it uses itself)
+ * `maxBytes`, the least recently asked for are let go (a search keeps the tiles it uses itself).
+ * A read that fails is not kept, so that the next call reads the tile again
  */
 const memo = <T>(read: (tile: number) => Promise<[T, number] | undefined>, maxBytes: number) => {
   const seen = new Map<number, Promise<T | undefined>>();
@@ -52,7 +53,9 @@ const memo = <T>(read: (tile: number) => Promise<[T, number] | undefined>, maxBy
       sizes.set(tile, r[1]);
       total += r[1];
       evict();
-    }, () => undefined);
+    }, () => {
+      if (seen.get(tile) === value) seen.delete(tile);
+    });
     return value;
   };
 };
