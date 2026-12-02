@@ -98,9 +98,11 @@ export const fromDataset = (
         ),
     }));
     last = { id: v.record.id, loaded };
-    loaded.catch(() => {
+    // 同じ isolate のほかのリクエストもこの Promise を待つので、このリクエストが打ち切られても読み終える
+    const settled = loaded.catch(() => {
       if (last?.loaded === loaded) last = undefined;
     });
+    waitUntil?.(settled);
     return loaded;
   };
 };

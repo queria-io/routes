@@ -7,11 +7,13 @@ const job = () => {
   const done = new Promise<void>((r) => (finish = r));
   return { run: () => done, finish };
 };
-const tick = () => new Promise((r) => setTimeout(r, 0));
+const POLL_MS = 1;
+/** 待っている計算が枠を見に行けるだけ待つ */
+const tick = () => new Promise((r) => setTimeout(r, POLL_MS * 10));
 
 describe("memoryBudget", () => {
   it("runs what fits at once and makes the rest wait in order", async () => {
-    const budget = memoryBudget(100);
+    const budget = memoryBudget(100, POLL_MS);
     const started: string[] = [];
     const [a, b, c] = [job(), job(), job()];
     const run = (name: string, mb: number, j: ReturnType<typeof job>) =>
@@ -30,8 +32,21 @@ describe("memoryBudget", () => {
   });
 
   it("runs a job larger than the limit alone, and frees the room when it fails", async () => {
-    const budget = memoryBudget(50);
+    const budget = memoryBudget(50, POLL_MS);
     await expect(budget(80, () => Promise.reject(new Error("x")))).rejects.toThrow("x");
     await expect(budget(80, async () => "ok")).resolves.toBe("ok");
+  });
+
+  it("passes the job to waitUntil so that it frees the room after a canceled request", async () => {
+    const budget = memoryBudget(100, POLL_MS);
+    const kept: Promise<unknown>[] = [];
+    const a = job();
+    const first = budget(80, a.run, (p) => kept.push(p));
+    expect(kept).toHaveLength(1);
+    a.finish();
+    await Promise.all([first, ...kept]);
+    let ran = false;
+    await budget(80, async () => (ran = true));
+    expect(ran).toBe(true);
   });
 });

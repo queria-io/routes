@@ -27,7 +27,7 @@ const ATTRIBUTION = ["© OpenStreetMap contributors"];
 
 /**
  * 移動手段ごとの分数の上限と、到達圏を塗るマスの大きさ (度)。車は範囲が広いのでマスを粗くする。
- * mb は上限の分数で計算するときに持つ経路タイルのメモリ。東京都心 (新宿駅) で測った値 (README.md の「負荷」)
+ * mb は上限の分数で計算するときに持つ経路タイルのメモリ。東京都心 (新宿駅) で測った値 (README.md の「API」の表)
  */
 export const MODES = {
   walk: { maxMinutes: 60, deg: 0.001, mb: 15 },
@@ -239,14 +239,22 @@ export const makeApp = (load: Load) => {
     const loaded = await load(c.env, waitUntilOf(c)).catch((e: unknown) => {
       throw new Unavailable("経路タイルを読めません", { cause: e });
     });
-    const compute = () =>
-      isochrone(loaded.network(mode), { center: { lng, lat }, minutes, deg, direction });
-    const cells = await budget(memoryOf(mode, minutes), compute);
+    // マスから形を作るあいだもマスの数に比例したメモリを持つので、枠の中で作る
+    const compute = async () => {
+      const cells = await isochrone(loaded.network(mode), {
+        center: { lng, lat },
+        minutes,
+        deg,
+        direction,
+      });
+      return { geometry: cellsToPolygon(cells, deg), count: cells.length };
+    };
+    const { geometry, count } = await budget(memoryOf(mode, minutes), compute, waitUntilOf(c));
     return c.json(
       {
         type: "Feature" as const,
-        geometry: cellsToPolygon(cells, deg),
-        properties: { mode, minutes, direction, cell_deg: deg, cells: cells.length },
+        geometry,
+        properties: { mode, minutes, direction, cell_deg: deg, cells: count },
         source: { dataset: c.env.DATASET, version: loaded.version, attribution: ATTRIBUTION },
       },
       200,
@@ -348,12 +356,15 @@ export const makeApp = (load: Load) => {
       throw new Unavailable("経路タイルを読めません", { cause: e });
     });
     // 所要時間は探索を何度も行い、読んだタイルも持つので、どの移動手段も枠を全部取って isolate の中で 1 つずつ計算する
-    const m = await budget(BUDGET_MB, () =>
-      matrix(loaded.network(mode, { maxBytes: MATRIX_TILE_BYTES }), {
-        sources,
-        targets,
-        maxMinutes: max,
-      }),
+    const m = await budget(
+      BUDGET_MB,
+      () =>
+        matrix(loaded.network(mode, { maxBytes: MATRIX_TILE_BYTES }), {
+          sources,
+          targets,
+          maxMinutes: max,
+        }),
+      waitUntilOf(c),
     );
     const snapped = (p: (typeof m.sources)[number]) =>
       p ? { lng: round(p.lng, 6), lat: round(p.lat, 6), distance_m: Math.round(p.distance) } : null;
