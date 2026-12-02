@@ -1,6 +1,6 @@
 // 到達圏と所要時間の API。地点から徒歩・車で何分で行けるか (来られるか) の範囲を GeoJSON で返し (/v1/isochrone)、
 // 地点から地点への所要時間をまとめて返す (/v1/matrix) (README.md)。円や渡された多角形の中の人口・世帯・施設を返し
-// (/v1/stats)、人口などが目標に届く分数か半径を探す (/v1/threshold)。
+// (/v1/stats)、人口などが目標に届く分数か半径を探す (/v1/threshold)。候補地ごとに同じ条件の範囲の値を並べる (/v1/compare)。
 // 計算は @queria-io/routing で、ブラウザで計算するときと同じコード。この Worker は入口として、キーの照合と
 // 経路タイルの読み先だけを持つ。応答は Queria の API で共通の形 (snake_case・source・{"error":{"code","message"}})
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
@@ -43,7 +43,7 @@ export type Env = {
   KEYS?: KeyService;
 };
 
-const API_VERSION = "0.2.0";
+const API_VERSION = "0.3.0";
 const RATE_LIMIT =
   "無料のキーは 1 分に 300 回・1 日 5 万回、Pro のキーは 1 分に 3,000 回、キーなしは IP アドレスごとに 1 分に 10 回・1 日 100 回まで";
 const ATTRIBUTION = ["© OpenStreetMap contributors", "出典: 国土地理院 (標高タイル)"];
@@ -64,6 +64,12 @@ const CENSUS_KEYS = CENSUS_COLUMNS.map((c) => c.replace(/^census_/, ""));
  * 半径 10km の円の外接矩形は 250m メッシュ約 6,400 個、多角形は外接矩形で 20,000 個 (約 1,250km²) まで
  */
 export const AREA_LIMITS = { radiusM: 10_000, meshes: 20_000, vertices: 20_000 } as const;
+/**
+ * 候補地の比較の上限。points は候補地の数。到達圏は 1 回の呼び出しの計算量を、上限の分数の到達圏に換算した数で抑える
+ * (到達圏の計算の時間とメモリは分数の 2 乗ほど)。徒歩は 60 分でも 20 地点、車は 30 分で 5 地点・15 分で 20 地点まで。
+ * 車 30 分の到達圏 1 個は東京都心で 1.9 秒 (README.md の「API」の表) なので、計算は 10 秒ほどに収まる
+ */
+export const COMPARE_LIMITS = { points: 20, walk: 20, car: 5 } as const;
 /** 限界値商圏で半径を広げる刻み (m) */
 const RADIUS_STEP = 50;
 
@@ -206,6 +212,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     "/v1/matrix": ["POST"],
     "/v1/stats": ["GET", "HEAD", "POST"],
     "/v1/threshold": ["GET", "HEAD"],
+    "/v1/compare": ["POST"],
   };
   app.use("/v1/*", async (c, next) => {
     if (!ACCEPTED[c.req.path]?.includes(c.req.method)) return next();
@@ -944,6 +951,193 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     );
   });
 
+  const ComparePoint = z
+    .object({
+      id: z.string().max(200).optional().openapi({
+        description: "候補地を見分ける名前。応答にそのまま返す",
+      }),
+      lng: Lng,
+      lat: Lat,
+    })
+    .openapi("ComparePoint");
+
+  const CompareArea = z
+    .discriminatedUnion("type", [
+      z.object({ type: z.literal("circle"), radius_m: Radius }),
+      z.object({
+        type: z.literal("isochrone"),
+        mode: z.enum(["walk", "car"]).default("walk"),
+        minutes: z.number().positive(),
+        direction: z.enum(["in", "out"]).default("in"),
+        slope: z.boolean().default(true),
+        walk_speed: z.number().min(WALK_SPEED.min).max(WALK_SPEED.max).default(TILE_WALK_SPEED),
+      }),
+    ])
+    .openapi("CompareArea", {
+      description:
+        "どの候補地にも同じ形で取る範囲。circle: 半径 radius_m の円 (GET /v1/stats と同じ)。isochrone: 到達圏 (GET /v1/isochrone と同じ引数)",
+    });
+
+  const CompareRequest = z
+    .object({
+      points: z
+        .array(ComparePoint)
+        .min(1)
+        .max(COMPARE_LIMITS.points)
+        .openapi({ description: `候補地。${COMPARE_LIMITS.points} 地点まで` }),
+      area: CompareArea,
+      stats: z
+        .array(z.enum(["census", "facilities"]))
+        .min(1)
+        .default(["census"])
+        .openapi({
+          description: "census・facilities から選ぶ。既定は census。中身は /v1/stats と同じ",
+        }),
+      geometry: z.boolean().default(false).openapi({
+        description: "true なら各候補地の範囲を geometry に入れる。false なら geometry は null",
+      }),
+    })
+    .openapi("CompareRequest");
+
+  const Compare = z
+    .object({
+      type: z.literal("FeatureCollection"),
+      features: z
+        .array(
+          z.object({
+            type: z.literal("Feature"),
+            geometry: z
+              .object({
+                type: z.literal("MultiPolygon"),
+                coordinates: z.array(z.array(z.array(z.tuple([z.number(), z.number()])))),
+              })
+              .nullable(),
+            properties: z.object({
+              id: z.string().optional(),
+              center: Point,
+              stats: Stats,
+            }),
+          }),
+        )
+        .openapi({ description: "候補地ごとの範囲と値。points と同じ順" }),
+      area: z
+        .record(z.string(), z.unknown())
+        .openapi({ description: "使った範囲の条件 (既定値を埋めたもの)" }),
+      source: Source,
+      routing_source: Source.optional().openapi({
+        description: "到達圏のときだけ。到達圏の計算に使った経路タイルの出典",
+      }),
+    })
+    .openapi("Compare");
+
+  const compareRoute = createRoute({
+    method: "post",
+    path: "/v1/compare",
+    summary: "候補地の比較",
+    description: [
+      `候補地 (${COMPARE_LIMITS.points} 地点まで) のそれぞれに同じ条件の範囲 (円か到達圏) を取り、範囲の中の人口・世帯・施設を並べて返す。`,
+      "値は /v1/stats と同じく 250m メッシュを重なる面積で按分した合計。候補地の点数付け (どの値をどれだけ重く見るか) は使う側で決める。",
+      `到達圏は、候補地ごとの (分数 ÷ 分数の上限)² の合計を徒歩 ${COMPARE_LIMITS.walk}、車 ${COMPARE_LIMITS.car} までにする (車 ${MODES.car.maxMinutes} 分なら ${COMPARE_LIMITS.car} 地点、${MODES.car.maxMinutes / 2} 分なら ${COMPARE_LIMITS.car * 4} 地点)。道に寄せられない候補地は範囲が空で、値は 0 になる。`,
+      "回数の上限は 1 回の呼び出しで 1 回と数える。",
+    ].join(""),
+    request: {
+      body: { content: { "application/json": { schema: CompareRequest } }, required: true },
+    },
+    responses: {
+      200: {
+        content: { "application/geo+json": { schema: Compare } },
+        description: "候補地ごとの値",
+      },
+      400: error("問い合わせの誤り"),
+      401: error("API キーが無効"),
+      403: error("Origin が登録されていない、またはキーが停止している"),
+      429: error("回数の上限を超えた"),
+      502: error("経路タイルか 250m メッシュの表を読めない"),
+    },
+  });
+
+  app.openapi(compareRoute, async (c) => {
+    const { points, area, stats, geometry } = c.req.valid("json");
+    // 候補地ごとの範囲を作る。到達圏は経路タイルを 1 回読み、候補地ごとに 1 つずつ計算する
+    const areaMaker = async (): Promise<{
+      areaOf: (p: { lng: number; lat: number }) => Promise<MultiPolygon>;
+      routing?: { version: string };
+    }> => {
+      if (area.type === "circle")
+        return { areaOf: async ({ lng, lat }) => circle(lng, lat, area.radius_m) };
+      const { mode, minutes, direction, slope, walk_speed } = area;
+      const loaded = await load(c.env, waitUntilOf(c)).catch((e: unknown) => {
+        throw new Unavailable("経路タイルを読めません", { cause: e });
+      });
+      const tileMinutes = minutes * scaleOf(mode, walk_speed);
+      return {
+        routing: loaded,
+        areaOf: (center) =>
+          budget(
+            memoryOf(mode, tileMinutes),
+            () =>
+              isochrone(loaded.network(profileOf(mode, slope)), {
+                center,
+                minutes: tileMinutes,
+                spacing: MODES[mode].spacing,
+                direction,
+              }),
+            waitUntilOf(c),
+          ),
+      };
+    };
+    if (area.type === "isochrone") {
+      const { mode, minutes, walk_speed } = area;
+      const scale = scaleOf(mode, walk_speed);
+      const { maxMinutes } = MODES[mode];
+      if (minutes * scale > maxMinutes)
+        return bad(
+          c,
+          `area.minutes: ${mode} は ${Math.floor((maxMinutes / scale) * 10) / 10} 分までです`,
+        );
+      const cost = points.length * ((minutes * scale) / maxMinutes) ** 2;
+      if (cost > COMPARE_LIMITS[mode])
+        return bad(
+          c,
+          `points: ${mode} ${minutes} 分の到達圏は ${Math.floor(COMPARE_LIMITS[mode] / ((minutes * scale) / maxMinutes) ** 2)} 地点までにしてください`,
+        );
+    }
+    const table = await loadStats(c.env, waitUntilOf(c)).catch(unavailable);
+    const { areaOf, routing } = await areaMaker();
+    const featureOf = async ({ id, lng, lat }: (typeof points)[number]) => {
+      const polygon = await areaOf({ lng, lat });
+      const found = await statsIn(c.env, table, polygon, stats);
+      return {
+        type: "Feature" as const,
+        geometry: geometry ? polygon : null,
+        properties: { ...(id !== undefined && { id }), center: { lng, lat }, stats: found },
+      };
+    };
+    // 候補地は 1 つずつ数える。範囲ごとに読んだ行を手放すので、持つメモリは 1 地点分で済む
+    type Feature = Awaited<ReturnType<typeof featureOf>>;
+    const features = await points.reduce<Promise<Feature[]>>(
+      async (done, p) => [...(await done), await featureOf(p)],
+      Promise.resolve([]),
+    );
+    return c.json(
+      {
+        type: "FeatureCollection" as const,
+        features,
+        area,
+        source: statsSource(c.env, table, stats),
+        ...(routing && {
+          routing_source: {
+            dataset: c.env.DATASET,
+            version: routing.version,
+            attribution: ATTRIBUTION,
+          },
+        }),
+      },
+      200,
+      { "Content-Type": "application/geo+json", "Cache-Control": "no-store" },
+    );
+  });
+
   app.doc31("/openapi.json", {
     openapi: "3.1.0",
     security: [{ ApiKeyQuery: [] }, { ApiKeyBearer: [] }, {}],
@@ -956,6 +1150,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         "- `POST /v1/matrix`: 出発地から目的地への所要時間をまとめて返す",
         "- `GET /v1/stats`・`POST /v1/stats`: 円や渡した多角形の中の人口・世帯・施設を返す",
         "- `GET /v1/threshold`: 人口などが目標に届く到達圏の分数か円の半径を返す (限界値商圏)",
+        "- `POST /v1/compare`: 候補地ごとに同じ条件の円か到達圏を取り、その中の人口・世帯・施設を並べて返す",
         "計算は npm の `@queria-io/routing` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
         "API キーを `key` のクエリか `Authorization: Bearer` で渡す。キーは [queria.io](https://queria.io/settings/developer-keys) でログインして発行する。ブラウザから呼ぶときは、呼び出し元の Origin をキーに登録する。",
         `呼び出しの回数の上限は、${RATE_LIMIT}。結果を公開するときは \`source.attribution\` の出典も表示する。`,
@@ -999,6 +1194,10 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   app.all("/v1/threshold", (c) => {
     c.header("Allow", "GET");
     return fail(c, "method_not_allowed", "GET で呼んでください");
+  });
+  app.all("/v1/compare", (c) => {
+    c.header("Allow", "POST");
+    return fail(c, "method_not_allowed", "POST で呼んでください");
   });
   app.all("/v1/matrix", (c) => {
     c.header("Allow", "POST");

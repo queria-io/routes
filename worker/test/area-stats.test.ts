@@ -232,3 +232,96 @@ describe("GET /v1/threshold", () => {
     expect(res.status).toBe(400);
   });
 });
+
+describe("POST /v1/compare", () => {
+  type Compared = {
+    features: {
+      geometry: unknown;
+      properties: { id?: string; stats: { census: Record<string, number> } };
+    }[];
+    area: Record<string, unknown>;
+    source: unknown;
+    routing_source?: unknown;
+    error: { code: string; message: string };
+  };
+  const compare = async (body: unknown) => {
+    const res = await app.request(
+      "/v1/compare",
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: { "Content-Type": "application/json" },
+      },
+      env,
+    );
+    return { status: res.status, body: (await res.json()) as Compared };
+  };
+  const statsAt = async (lng: number, radius: number) => {
+    const res = await app.request(
+      `/v1/stats?lng=${lng}&lat=${ORIGIN.lat}&radius_m=${radius}`,
+      {},
+      env,
+    );
+    return (await json(res)).properties.stats.census;
+  };
+
+  it("lines up the same circle around each point, in order", async () => {
+    const points = [
+      { id: "a", ...ORIGIN },
+      { id: "b", lng: ORIGIN.lng + 0.01, lat: ORIGIN.lat },
+    ];
+    const { status, body } = await compare({ points, area: { type: "circle", radius_m: 800 } });
+
+    expect(status).toBe(200);
+    expect(body.features.map((f) => f.properties.id)).toEqual(["a", "b"]);
+    expect(body.features[0]?.geometry).toBeNull();
+    expect(body.features[0]?.properties.stats.census).toEqual(await statsAt(ORIGIN.lng, 800));
+    expect(body.features[1]?.properties.stats.census).toEqual(
+      await statsAt(ORIGIN.lng + 0.01, 800),
+    );
+    expect(body.routing_source).toBeUndefined();
+  });
+
+  it("takes the walk along the road, and returns the areas when asked", async () => {
+    const { status, body } = await compare({
+      points: [ORIGIN],
+      area: { type: "isochrone", minutes: 10 },
+      geometry: true,
+    });
+
+    expect(status).toBe(200);
+    expect(body.area).toMatchObject({ type: "isochrone", mode: "walk", minutes: 10, slope: true });
+    expect(body.features[0]?.geometry).toMatchObject({ type: "MultiPolygon" });
+    expect(body.features[0]?.properties.stats.census.population).toBeGreaterThan(0);
+    expect(body.routing_source).toMatchObject({ dataset: "queria/routing" });
+  });
+
+  it("refuses too many points, and too much driving", async () => {
+    const many = await compare({
+      points: Array.from({ length: 21 }, () => ORIGIN),
+      area: { type: "circle", radius_m: 500 },
+    });
+    const driving = await compare({
+      points: Array.from({ length: 6 }, () => ORIGIN),
+      area: { type: "isochrone", mode: "car", minutes: 30 },
+    });
+    const fifteen = await compare({
+      points: Array.from({ length: 20 }, () => ORIGIN),
+      area: { type: "isochrone", mode: "car", minutes: 15 },
+    });
+    const long = await compare({
+      points: [ORIGIN],
+      area: { type: "isochrone", mode: "car", minutes: 31 },
+    });
+
+    expect([many.status, driving.status, fifteen.status, long.status]).toEqual([
+      400, 400, 200, 400,
+    ]);
+    expect(driving.body.error.message).toContain("5 地点");
+  });
+
+  it("answers only POST", async () => {
+    const res = await app.request("/v1/compare", {}, env);
+    expect(res.status).toBe(405);
+  });
+});

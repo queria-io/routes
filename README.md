@@ -97,6 +97,25 @@ curl "https://routing.queria.io/v1/threshold?lng=139.3952&lat=35.6713&target=pop
 
 応答の `properties` に `minutes` か `radius_m`、上限（徒歩 60 分・車 30 分・半径 10km）までに届いたか（`reached`）、その範囲の `stats` を返します。範囲は広げても値が減らないので、1・2・4・8… と倍にして届く段を見つけ、その間を二分探索します。到達圏は上限の 1/4 の分数まで 1 回探索して輪郭だけ引き直し（`isochroneLevels`）、届かなければ上限まで探索し直します。そのため同じ分数の `/v1/isochrone` と輪郭が格子の間隔ほどずれることがあります。日野駅付近（139.3952, 35.6713）では、人口 3 万人に届く円は半径 1,050m、人口 1 万人に届く徒歩は 10 分でした。
 
+候補地の比較は `POST /v1/compare` に候補地（20 地点まで）と範囲の条件を JSON で渡します。どの候補地にも同じ形の円か到達圏を取り、その中の `stats`（`census`・`facilities`）を候補地ごとに返します。値は `/v1/stats` と同じです。候補地の点数付け（どの値をどれだけ重く見るか）は使う側で決めます。
+
+```bash
+curl -X POST "https://routing.queria.io/v1/compare?key=qa_..." -H "Content-Type: application/json" \
+  -d '{"points":[{"id":"日野駅","lng":139.3943,"lat":35.6795},{"id":"豊田駅","lng":139.3815,"lat":35.6578}],"area":{"type":"isochrone","mode":"walk","minutes":10},"stats":["census","facilities"]}'
+```
+
+`area` は `{"type":"circle","radius_m":1000}` か `{"type":"isochrone","mode":"walk","minutes":10}` で、到達圏は `direction`・`slope`・`walk_speed` も `/v1/isochrone` と同じく渡せます。応答は GeoJSON の FeatureCollection で、`features` が `points` と同じ順に並び、`properties` に `id`・`center`・`stats` を返します。`"geometry": true` を渡すと各候補地の範囲を `geometry` に入れます（既定は `null`）。道に寄せられない候補地は到達圏が空で、値は 0 です。
+
+到達圏は候補地ごとに 1 回ずつ計算するので、候補地ごとの（分数 ÷ 分数の上限）² の合計を徒歩 20、車 5 までにしています（徒歩は 60 分でも 20 地点、車は 30 分で 5 地点・15 分で 20 地点）。候補地は 1 つずつ数え、読んだメッシュの行は候補地ごとに手放します。手元の `wrangler dev` から data.queria.io を公開の URL で読んで測った結果（`census,facilities`、2 回目）は次のとおりです。地点は新宿の周りに 1km おきに置きました。
+
+| 条件 | 応答時間 |
+|---|---|
+| 円 3km、20 地点 | 6.9 秒 |
+| 円 10km、20 地点 | 15.3 秒 |
+| 徒歩 60 分、20 地点 | 13.9 秒 |
+| 車 15 分、20 地点 | 19.6 秒 |
+| 車 30 分、5 地点 | 13.2 秒 |
+
 所要時間は `POST /v1/matrix` に出発地と目的地を JSON で渡します。
 
 ```bash
