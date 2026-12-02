@@ -6,7 +6,7 @@
 - `docs/accuracy.md`: 到達圏の形と所要時間を Valhalla と、`stats=census` の人口を町丁目の按分と比較した結果
 - `build/`: OpenStreetMap の抽出（`.osm.pbf`）から経路タイルを作る Python のスクリプト
 - `js/`: 経路タイルを読んで到達圏を計算する TypeScript のライブラリ（npm `@queria-io/routing`）
-- `worker/`: 到達圏と所要時間の API（`routing.queria.io/v1/isochrone`・`/v1/matrix`）。Cloudflare Workers で `js/` のライブラリを呼ぶ
+- `worker/`: 到達圏・所要時間・範囲の中の統計の API（`routing.queria.io/v1/isochrone`・`/v1/matrix`・`/v1/stats`・`/v1/threshold`）。Cloudflare Workers で `js/` のライブラリを呼ぶ
 - 直下: 日本の経路タイルを Queria のデータセット `routing` として公開するビルド（`main.py`・`models/`・`tabledoc.yml`）。毎月 `.github/workflows/sync.yml` が OpenStreetMap の日本の抽出から作り直す
 
 ## 使い方
@@ -34,6 +34,8 @@ const car = await networks("car");
 `area` は到達圏の GeoJSON の MultiPolygon（外周は反時計回り、穴は時計回り）です。既定では中心に `minutes` 分以内で着ける範囲（`direction: "in"`）を返し、`direction: "out"` で中心から `minutes` 分以内に行ける範囲を返します。輪郭は `spacing`（既定 30m）間隔の格子から引き、道から `offRoad`（既定 60m）までを徒歩で着ける範囲に含めます。
 
 `polygonCells(area, deg)` は、`deg` 度四方のマスのうち中心が範囲に入るものを `[floor(lng / deg), floor(lat / deg)]` の組で返します。店などの地点を範囲と突き合わせるときに、マスの番号の比較で済みます。
+
+`isochroneLevels(network, options)` は `options.minutes` 分まで 1 回探索し、それ以下の分数の到達圏を引く関数を返します。分数を変えて何度も輪郭を引くとき（人口が目標に届く分数を探すなど）に、探索をやり直さずに済みます。格子は長い方の探索で届いた道の上に置くので、同じ分数の `isochrone` と輪郭が格子の間隔ほどずれることがあります。
 
 `meshShares(area, 250)` は、範囲が重なる地域メッシュ（JIS X 0410、1km・500m・250m・125m）のコードと、メッシュのうち範囲が覆う面積の割合（0〜1）を返します。メッシュごとの統計に割合を掛けて足すと、範囲の値になります（メッシュの中では一様に分布すると仮定します）。到達圏のほか、円や手で描いた範囲にも使えます。
 
@@ -74,6 +76,26 @@ curl "https://routing.queria.io/v1/isochrone?lng=139.3943&lat=35.6795&minutes=10
 - `census`: 令和2年国勢調査の 250m メッシュ統計の人口・男女・年齢区分（15 歳未満・15〜64 歳・65 歳以上・75 歳以上・85 歳以上・95 歳以上、それぞれ男女別）・外国人人口・世帯数・世帯人員（1 人〜7 人以上）・核家族世帯・高齢単身世帯・高齢夫婦世帯・6 歳未満や 65 歳以上の世帯員のいる世帯。秘匿のメッシュは年齢や世帯の種類の内訳が無いので、内訳の合計が `population`・`households` に届かないことがあります
 - `facilities`: 到達圏の中の Overture Maps の施設の件数（全体・飲食・食料品・買い物・医療・教育）。到達圏に丸ごと入るメッシュは `profile.mesh_250m` の件数を足し、端のメッシュは `profile.mesh_250m_facility` の施設の位置が到達圏に入るかで数えます。按分はしません
 - `meshes`: 重なる 250m メッシュごとのコード・割合と、按分する前のメッシュの人口・世帯・施設の件数。地図にメッシュを塗るときに使います
+
+円や手で描いた範囲の中の値は `/v1/stats` で返します。中身は到達圏の `stats` と同じで、`stats` を省くと `census` を返します。
+
+```bash
+# 中心から半径 1km の円
+curl "https://routing.queria.io/v1/stats?lng=139.3952&lat=35.6713&radius_m=1000&stats=census,facilities&key=qa_..."
+# GeoJSON の Polygon か MultiPolygon（Feature に包んでもよい）
+curl -X POST "https://routing.queria.io/v1/stats?key=qa_..." -H "Content-Type: application/json" \
+  -d '{"area":{"type":"Polygon","coordinates":[[[139.38,35.66],[139.40,35.66],[139.40,35.68],[139.38,35.68],[139.38,35.66]]]},"stats":["census","meshes"]}'
+```
+
+円は球面上で中心から 64 方位に半径だけ進んだ点を結んだ多角形で、queria.io の SQL の関数 `trade_area_*` の円と同じ頂点です。半径は 10km まで、多角形は外接矩形が 250m メッシュ 20,000 個（約 1,250km²）・頂点 20,000 個までです。多角形の各環の向きは問いません（最初の環を外周、残りを穴とします）。
+
+人口などが目標の値に届く範囲（限界値商圏）は `/v1/threshold` で返します。`target` は `census` の値の名前（既定 `population`）、`value` が目標の値で、`mode` が `walk`・`car` なら到達圏の分数（1 分刻み）、`circle` なら円の半径（50m 刻み）のうち、値が `value` 以上になる最小のものを返します。
+
+```bash
+curl "https://routing.queria.io/v1/threshold?lng=139.3952&lat=35.6713&target=population&value=30000&mode=walk&key=qa_..."
+```
+
+応答の `properties` に `minutes` か `radius_m`、上限（徒歩 60 分・車 30 分・半径 10km）までに届いたか（`reached`）、その範囲の `stats` を返します。範囲は広げても値が減らないので、1・2・4・8… と倍にして届く段を見つけ、その間を二分探索します。到達圏は上限の 1/4 の分数まで 1 回探索して輪郭だけ引き直し（`isochroneLevels`）、届かなければ上限まで探索し直します。そのため同じ分数の `/v1/isochrone` と輪郭が格子の間隔ほどずれることがあります。日野駅付近（139.3952, 35.6713）では、人口 3 万人に届く円は半径 1,050m、人口 1 万人に届く徒歩は 10 分でした。
 
 所要時間は `POST /v1/matrix` に出発地と目的地を JSON で渡します。
 

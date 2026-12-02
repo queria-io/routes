@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MultiPolygon } from "../src/contour";
-import { isochrone } from "../src/isochrone";
+import { isochrone, isochroneLevels } from "../src/isochrone";
 import { nodeKey, reachedCount, search } from "../src/search";
 import { parseProfileTile } from "../src/tiles";
 import { encodeProfileTile, memoryNetwork, twoWay } from "./fixture";
@@ -90,6 +90,33 @@ describe("isochrone", () => {
  * Valhalla is MIT licensed. Copyright (c) 2018 Valhalla contributors,
  * Copyright (c) 2015-2017 Mapillary AB, Mapzen
  */
+describe("isochroneLevels", () => {
+  it("draws the area of isochrone for each minutes up to the search, within a grid step", async () => {
+    // A 3 km road with the center in the middle, roads every 100 m (75 seconds on foot)
+    const lon = line(Array.from({ length: 31 }, (_, i) => i - 15), 100);
+    const { network } = memoryNetwork(lon, lon.map(() => ORIGIN.lat), twoWay(lon.slice(1).map((_, i) => [i, i + 1, 75])));
+    const levels = await isochroneLevels(network, { center: ORIGIN, minutes: 12 });
+
+    const width = (area: MultiPolygon) => {
+      const xs = area.coordinates.flat(2).map(([x]) => x);
+      return (Math.max(...xs) - Math.min(...xs)) * 111_320 * Math.cos((ORIGIN.lat * Math.PI) / 180);
+    };
+    for (const minutes of [3, 7, 12]) {
+      const once = await isochrone(network, { center: ORIGIN, minutes });
+      // The grid starts where the reached roads end, so the outline moves by less than its spacing (30 m)
+      expect(Math.abs(width(levels(minutes)) - width(once))).toBeLessThan(30);
+    }
+  });
+
+  it("stops at the minutes searched", async () => {
+    const lon = line(Array.from({ length: 31 }, (_, i) => i - 15), 100);
+    const { network } = memoryNetwork(lon, lon.map(() => ORIGIN.lat), twoWay(lon.slice(1).map((_, i) => [i, i + 1, 75])));
+    const levels = await isochroneLevels(network, { center: ORIGIN, minutes: 5 });
+
+    expect(levels(20)).toEqual(levels(5));
+  });
+});
+
 describe("Valhalla isochrone cases", () => {
   it("OriginEdge: from b, 10 minutes reach neither a nor c 2 km away", async () => {
     const lon = line([-1, 0, 1], 2000);
