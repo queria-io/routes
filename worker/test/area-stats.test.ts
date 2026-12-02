@@ -126,7 +126,7 @@ describe("POST /v1/stats", () => {
     expect((await json(res)).properties.stats.census.population).toBeGreaterThan(1000);
   });
 
-  it("refuses both or neither of an area and a circle, and too large an area", async () => {
+  it("refuses both or neither of an area and a circle, and too large or overlapping an area", async () => {
     const both = await post({
       area: { type: "Polygon", coordinates: [square(0.01)] },
       center: ORIGIN,
@@ -148,8 +148,12 @@ describe("POST /v1/stats", () => {
       },
     });
 
-    expect([both.status, neither.status, large.status, outside.status]).toEqual([
-      400, 400, 400, 400,
+    const doubled = await post({
+      area: { type: "MultiPolygon", coordinates: [[square(0.01)], [square(0.01)]] },
+    });
+
+    expect([both.status, neither.status, large.status, outside.status, doubled.status]).toEqual([
+      400, 400, 400, 400, 400,
     ]);
     expect((await json(large)).error.message).toContain("20,000");
   });
@@ -233,27 +237,20 @@ describe("GET /v1/threshold", () => {
   });
 });
 
-describe("POST /v1/compare", () => {
+describe("POST /v1/stats with points", () => {
   type Compared = {
+    type: string;
     features: {
       geometry: unknown;
       properties: { id?: string; stats: { census: Record<string, number> } };
     }[];
-    area: Record<string, unknown>;
-    source: unknown;
+    isochrone?: Record<string, unknown>;
+    radius_m?: number;
     routing_source?: unknown;
     error: { code: string; message: string };
   };
   const compare = async (body: unknown) => {
-    const res = await app.request(
-      "/v1/compare",
-      {
-        method: "POST",
-        body: JSON.stringify(body),
-        headers: { "Content-Type": "application/json" },
-      },
-      env,
-    );
+    const res = await post(body);
     return { status: res.status, body: (await res.json()) as Compared };
   };
   const statsAt = async (lng: number, radius: number) => {
@@ -270,9 +267,10 @@ describe("POST /v1/compare", () => {
       { id: "a", ...ORIGIN },
       { id: "b", lng: ORIGIN.lng + 0.01, lat: ORIGIN.lat },
     ];
-    const { status, body } = await compare({ points, area: { type: "circle", radius_m: 800 } });
+    const { status, body } = await compare({ points, radius_m: 800 });
 
     expect(status).toBe(200);
+    expect(body).toMatchObject({ type: "FeatureCollection", radius_m: 800 });
     expect(body.features.map((f) => f.properties.id)).toEqual(["a", "b"]);
     expect(body.features[0]?.geometry).toBeNull();
     expect(body.features[0]?.properties.stats.census).toEqual(await statsAt(ORIGIN.lng, 800));
@@ -285,43 +283,39 @@ describe("POST /v1/compare", () => {
   it("takes the walk along the road, and returns the areas when asked", async () => {
     const { status, body } = await compare({
       points: [ORIGIN],
-      area: { type: "isochrone", minutes: 10 },
+      isochrone: { minutes: 10 },
       geometry: true,
     });
 
     expect(status).toBe(200);
-    expect(body.area).toMatchObject({ type: "isochrone", mode: "walk", minutes: 10, slope: true });
+    expect(body.isochrone).toMatchObject({ mode: "walk", minutes: 10, slope: true });
     expect(body.features[0]?.geometry).toMatchObject({ type: "MultiPolygon" });
     expect(body.features[0]?.properties.stats.census.population).toBeGreaterThan(0);
     expect(body.routing_source).toMatchObject({ dataset: "queria/routing" });
   });
 
-  it("refuses too many points, and too much driving", async () => {
+  it("refuses too many points, too much driving, meshes and a mixed request", async () => {
     const many = await compare({
       points: Array.from({ length: 21 }, () => ORIGIN),
-      area: { type: "circle", radius_m: 500 },
+      radius_m: 500,
     });
     const driving = await compare({
       points: Array.from({ length: 6 }, () => ORIGIN),
-      area: { type: "isochrone", mode: "car", minutes: 30 },
+      isochrone: { mode: "car", minutes: 30 },
     });
     const fifteen = await compare({
       points: Array.from({ length: 20 }, () => ORIGIN),
-      area: { type: "isochrone", mode: "car", minutes: 15 },
+      isochrone: { mode: "car", minutes: 15 },
     });
-    const long = await compare({
-      points: [ORIGIN],
-      area: { type: "isochrone", mode: "car", minutes: 31 },
-    });
+    const long = await compare({ points: [ORIGIN], isochrone: { mode: "car", minutes: 31 } });
+    const meshes = await compare({ points: [ORIGIN], radius_m: 500, stats: ["meshes"] });
+    const both = await compare({ points: [ORIGIN], radius_m: 500, isochrone: { minutes: 5 } });
+    const neither = await compare({ points: [ORIGIN] });
+    const center = await compare({ center: ORIGIN, isochrone: { minutes: 5 } });
 
-    expect([many.status, driving.status, fifteen.status, long.status]).toEqual([
-      400, 400, 200, 400,
-    ]);
+    expect(
+      [many, driving, fifteen, long, meshes, both, neither, center].map((r) => r.status),
+    ).toEqual([400, 400, 200, 400, 400, 400, 400, 400]);
     expect(driving.body.error.message).toContain("5 地点");
-  });
-
-  it("answers only POST", async () => {
-    const res = await app.request("/v1/compare", {}, env);
-    expect(res.status).toBe(405);
   });
 });
