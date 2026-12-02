@@ -139,6 +139,39 @@ describe("GET /v1/gaps", () => {
     ).toBe(400);
   });
 
+  it("reads the stores in the meshes just outside radius_m + catchment_m", async () => {
+    // (1, 1) のメッシュの北東の隅の店は、隣の (2, 2) のメッシュにある。(2, 2) の中心は地点から 727m で、
+    // radius_m + catchment_m (650m) より外でも、店は (1, 1) の中心から 182m なので数える
+    const corner = {
+      lng: (Math.floor(CENTER.lng / cell.lng) + 2) * cell.lng + 1e-7,
+      lat: (Math.floor(CENTER.lat / cell.lat) + 2) * cell.lat + 1e-7,
+    };
+    const edge = makeApp(
+      async () => {
+        throw new Error("unused");
+      },
+      undefined,
+      () => async () => ({
+        ...table,
+        demand: async (codes) =>
+          new Map(codes.includes(codeAt(1, 1)) ? [[codeAt(1, 1), 1000]] : []),
+        stores: async (codes) =>
+          codes.includes(codeAt(2, 2))
+            ? [{ mesh_code: codeAt(2, 2), longitude: corner.lng, latitude: corner.lat }]
+            : [],
+      }),
+    );
+    const { lng, lat } = at(0, 0);
+    const res = await edge.request(
+      `/v1/gaps?lng=${lng}&lat=${lat}&industry=58&radius_m=400&catchment_m=250&min_demand=0`,
+      {},
+      env,
+    );
+    const body = (await res.json()) as Record<string, unknown>;
+
+    expect(body).toMatchObject({ meshes: [{ mesh_code: codeAt(1, 1), stores: 1 }] });
+  });
+
   it("answers only GET", async () => {
     const res = await app.request("/v1/gaps", { method: "POST" }, env);
     expect(res.status).toBe(405);

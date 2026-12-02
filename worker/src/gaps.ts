@@ -65,6 +65,12 @@ const centerOf = ([cx, cy]: Cell) => ({ lng: (cx + 0.5) * CELL.lng, lat: (cy + 0
 const distance = (a: { lng: number; lat: number }, b: { lng: number; lat: number }) =>
   Math.hypot((a.lng - b.lng) * mPerDegLng(a.lat), (a.lat - b.lat) * M_PER_DEG_LAT);
 
+/**
+ * 250m メッシュの中心から隅までの距離 (m) の上限。南の端 (北緯 20 度) で 200m。位置が地点から r m 以内の店は、
+ * 中心が r + この値以内のメッシュにある
+ */
+export const HALF_DIAGONAL_M = 200;
+
 /** 中心が地点から radius m 以内にある 250m メッシュ */
 export const cellsWithin = (center: { lng: number; lat: number }, radius: number): Cell[] => {
   const [cx, cy] = cellOf(center.lng, center.lat);
@@ -119,7 +125,7 @@ export const rankGaps = (
   );
   const storesByCell = Map.groupBy(stores, (s) => key(cellOf(s.longitude, s.latitude)));
   // catchment の円にかかる隣のメッシュ。メッシュの中心からの距離で数えるので、片側に catchment + 対角線の半分まで見る
-  const near = (c: Cell) => cellsWithin(centerOf(c), catchment + 200);
+  const near = (c: Cell) => cellsWithin(centerOf(c), catchment + HALF_DIAGONAL_M);
   return cellsWithin(center, radius)
     .filter((c) => demand.has(meshCode(c, 250)))
     .map((c) => {

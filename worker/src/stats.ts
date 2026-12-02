@@ -9,7 +9,9 @@ import {
   httpStore,
   openParquet,
   openRef,
-  readWhere,
+  readRows as readParquetRows,
+  type RowRange,
+  rowRangesFor,
   type Store,
   tableFiles,
   type Version,
@@ -64,7 +66,7 @@ export const CENSUS_COLUMNS = [
   "census_elderly_couple_households",
 ] as const;
 
-/** 按分して合計する施設の件数の列 (Queria の poi の営業中の店舗・施設を 250m メッシュで数えたもの) */
+/** 按分して合計する施設の件数の列 (Queria の poi の閉店を除いた店舗・施設を 250m メッシュで数えたもの) */
 export const FACILITY_COLUMNS = [
   "facility_count",
   "food_count",
@@ -206,19 +208,27 @@ export const readRows = async <T extends { mesh_code: string }>(
   const wanted = new Set(codes);
   const groups = Map.groupBy(codes, (c) => c.slice(0, 4));
   // ファイルは mesh_code の順に並ぶ。1 次メッシュの中では 2 次メッシュの行・列、3 次メッシュの行の順なので、
-  // 上 7 桁 (東西 10km・南北 1km の帯) ごとに最小・最大で行グループを絞って読み、要るメッシュだけ残す。
-  // まとめて最小・最大で読むと、南北に長い範囲では 1 次メッシュの東西いっぱいの行まで読む
+  // 上 7 桁 (東西 10km・南北 1km の帯) ごとに最小・最大で行グループを絞り、要るメッシュだけ残す。
+  // まとめて最小・最大で読むと、南北に長い範囲では 1 次メッシュの東西いっぱいの行まで読む。
+  // 1 つの行グループに帯がいくつも入るので、帯ごとの行グループを重ねてから 1 回ずつ読む
   const read = async (file: DataFile, group: string[]) => {
     const parquet = await openParquet(store, file, { cache });
-    const strips = Map.groupBy(group.toSorted(), (c) => c.slice(0, 7));
+    const column = parquet.columns?.find((c) => c.name === "mesh_code")?.physical ?? "mesh_code";
+    const ranges = [...Map.groupBy(group.toSorted(), (c) => c.slice(0, 7)).values()]
+      .flatMap((strip) =>
+        rowRangesFor(parquet.metadata, column, { gte: strip[0], lte: strip[strip.length - 1] }),
+      )
+      .toSorted((a, b) => a.rowStart - b.rowStart)
+      .reduce<RowRange[]>((out, r) => {
+        const last = out.at(-1);
+        if (last && r.rowStart <= last.rowEnd) last.rowEnd = Math.max(last.rowEnd, r.rowEnd);
+        else out.push({ ...r });
+        return out;
+      }, []);
     const rows = await Promise.all(
-      [...strips.values()].map(async (strip) =>
-        (
-          await readWhere<T>(parquet, "mesh_code", { gte: strip[0], lte: strip.at(-1)! }, columns)
-        ).filter((r) => wanted.has(r.mesh_code) && keep(r)),
-      ),
+      ranges.map((range) => readParquetRows<T>(parquet, { ...range, columns })),
     );
-    return rows.flat();
+    return rows.flat().filter((r) => wanted.has(r.mesh_code) && keep(r));
   };
   const parts = files.every(mesh1Of)
     ? files.flatMap((f) => {

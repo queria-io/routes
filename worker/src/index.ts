@@ -9,7 +9,14 @@ import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 
 import { memoryBudget } from "./budget";
-import { cellsWithin, DEMANDS, fromGapDataset, type LoadGaps, rankGaps } from "./gaps";
+import {
+  cellsWithin,
+  DEMANDS,
+  fromGapDataset,
+  HALF_DIAGONAL_M,
+  type LoadGaps,
+  rankGaps,
+} from "./gaps";
 import { checkKey, type KeyService } from "./keys";
 import { fromDataset, type Loaded, Unavailable } from "./source";
 import {
@@ -277,7 +284,7 @@ export const makeApp = (
               .optional()
               .openapi({
                 description:
-                  "到達圏の中の営業中の店舗・施設の件数 (Queria の poi)。到達圏に丸ごと入る 250m メッシュはメッシュの件数を足し、端のメッシュは施設の位置が到達圏に入るかで数える。facility_count は全体、ほかは飲食・食料品・買い物・医療・教育",
+                  "到達圏の中の閉店を除いた店舗・施設の件数 (Queria の poi)。到達圏に丸ごと入る 250m メッシュはメッシュの件数を足し、端のメッシュは施設の位置が到達圏に入るかで数える。facility_count は全体、ほかは飲食・食料品・買い物・医療・教育",
               }),
             meshes: z
               .array(
@@ -650,7 +657,7 @@ export const makeApp = (
       "地点から radius_m の範囲の 250m メッシュを、需要に対して業種の店が少ない順に並べる (空隙分析)。",
       "メッシュごとに、中心から catchment_m 以内の需要 (国勢調査の人口・年齢区分・世帯数) と業種の店の数を数え、もう 1 店出したときの 1 店あたりの需要 (需要 ÷ (店の数 + 1)) の大きい順に返す。",
       "客も店も市区町村の境を越えて数える。需要は住む人だけで、通勤・通学の人や駅の乗降客は入らない。",
-      "店は Queria の poi (自治体の台帳・公的な施設一覧・公式の店舗一覧・Overture Maps を突き合わせたもの) の営業中の店舗・施設。",
+      "店は Queria の poi (自治体の台帳・公的な施設一覧・公式の店舗一覧・Overture Maps を突き合わせたもの) の閉店を除いた店舗・施設。",
       `radius_m は ${GAP_LIMITS.radius}、catchment_m は ${GAP_LIMITS.catchment} まで。`,
     ].join(""),
     request: {
@@ -714,12 +721,13 @@ export const makeApp = (
         { "Cache-Control": "no-store" },
       );
     const center = { lng: q.lng, lat: q.lat };
-    const codes = cellsWithin(center, q.radius_m + q.catchment_m).map((cell) =>
-      meshCode(cell, 250),
-    );
+    // 需要は中心が radius_m + catchment_m 以内のメッシュ、店は位置がそこまでにあるので、
+    // 中心がさらに対角線の半分だけ外のメッシュまで読む
+    const codesWithin = (reach: number) =>
+      cellsWithin(center, reach).map((cell) => meshCode(cell, 250));
     const [demand, stores] = await Promise.all([
-      table.demand(codes, q.demand),
-      table.stores(codes, q.industry),
+      table.demand(codesWithin(q.radius_m + q.catchment_m), q.demand),
+      table.stores(codesWithin(q.radius_m + q.catchment_m + HALF_DIAGONAL_M), q.industry),
     ]).catch(unavailable);
     const nationalPerStore = industry.facility_count
       ? industry[q.demand] / industry.facility_count
