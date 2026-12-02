@@ -3,7 +3,7 @@
 // 計算は @queria-io/routing で、ブラウザで計算するときと同じコード。この Worker は入口として、キーの照合と
 // 経路タイルの読み先だけを持つ。応答は Queria の API で共通の形 (snake_case・source・{"error":{"code","message"}})
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
-import { cellsToPolygon, isochrone, matrix } from "@queria-io/routing";
+import { isochrone, matrix } from "@queria-io/routing";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
@@ -31,9 +31,9 @@ const ATTRIBUTION = ["© OpenStreetMap contributors"];
  * mb は上限の分数で計算するときに持つ経路タイルのメモリ。東京都心 (新宿駅) で測った値 (README.md の「API」の表)
  */
 export const MODES = {
-  walk: { maxMinutes: 60, deg: 0.001, mb: 15 },
-  bike: { maxMinutes: 60, deg: 0.001, mb: 30 },
-  car: { maxMinutes: 30, deg: 0.003, mb: 65 },
+  walk: { maxMinutes: 60, spacing: 30, mb: 20 },
+  bike: { maxMinutes: 60, spacing: 30, mb: 32 },
+  car: { maxMinutes: 30, spacing: 50, mb: 80 },
 } as const;
 
 /**
@@ -181,14 +181,15 @@ export const makeApp = (load: Load) => {
         })
         .openapi({
           description:
-            "到達圏。cell_deg 四方のマスのうち、時間内に着ける道が通るマスを合わせた形。外周は反時計回り、穴は時計回り (RFC 7946)。道が無く届かないときは空の MultiPolygon",
+            "到達圏。道の所要時間を spacing_m 間隔の格子に置き、道から 60m までは徒歩 (分速 80m) で広げて、時間内の範囲の輪郭を引いた形。外周は反時計回り、穴は時計回り (RFC 7946)。道が無く届かないときは空の MultiPolygon",
         }),
       properties: z.object({
         mode: z.enum(["walk", "bike", "car"]),
         minutes: z.number(),
         direction: z.enum(["in", "out"]),
-        cell_deg: z.number().openapi({ description: "到達圏を塗るマスの大きさ (度)" }),
-        cells: z.number().int().openapi({ description: "到達圏に入るマスの数" }),
+        spacing_m: z.number().int().openapi({
+          description: "輪郭を引いた格子の間隔 (メートル)。徒歩・自転車は 30、車は 50",
+        }),
       }),
       source: Source,
     })
@@ -235,7 +236,7 @@ export const makeApp = (load: Load) => {
 
   app.openapi(isochroneRoute, async (c) => {
     const { lng, lat, minutes, mode, direction } = c.req.valid("query");
-    const { maxMinutes, deg } = MODES[mode];
+    const { maxMinutes, spacing } = MODES[mode];
     if (minutes > maxMinutes) {
       const message = `minutes: ${mode} は ${maxMinutes} 分までです`;
       return c.json({ error: { code: "invalid_request", message } }, 400, {
@@ -245,22 +246,14 @@ export const makeApp = (load: Load) => {
     const loaded = await load(c.env, waitUntilOf(c)).catch((e: unknown) => {
       throw new Unavailable("経路タイルを読めません", { cause: e });
     });
-    // マスから形を作るあいだもマスの数に比例したメモリを持つので、枠の中で作る
-    const compute = async () => {
-      const cells = await isochrone(loaded.network(mode), {
-        center: { lng, lat },
-        minutes,
-        deg,
-        direction,
-      });
-      return { geometry: cellsToPolygon(cells, deg), count: cells.length };
-    };
-    const { geometry, count } = await budget(memoryOf(mode, minutes), compute, waitUntilOf(c));
+    const compute = () =>
+      isochrone(loaded.network(mode), { center: { lng, lat }, minutes, spacing, direction });
+    const geometry = await budget(memoryOf(mode, minutes), compute, waitUntilOf(c));
     return c.json(
       {
         type: "Feature" as const,
         geometry,
-        properties: { mode, minutes, direction, cell_deg: deg, cells: count },
+        properties: { mode, minutes, direction, spacing_m: spacing },
         source: { dataset: c.env.DATASET, version: loaded.version, attribution: ATTRIBUTION },
       },
       200,

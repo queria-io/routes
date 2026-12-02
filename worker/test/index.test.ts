@@ -41,7 +41,7 @@ describe("GET /v1/isochrone", () => {
       mode: "walk",
       minutes: 5,
       direction: "in",
-      cell_deg: 0.001,
+      spacing_m: 30,
     });
     expect(body.source).toEqual({
       dataset: "queria/routing",
@@ -60,7 +60,6 @@ describe("GET /v1/isochrone", () => {
 
     expect(res.status).toBe(200);
     expect(body.geometry.coordinates).toEqual([]);
-    expect(body.properties.cells).toBe(0);
   });
 
   it("refuses more minutes than the mode allows", async () => {

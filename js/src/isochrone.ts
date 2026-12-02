@@ -1,3 +1,5 @@
+import { contour, type Grid } from "./contour";
+import type { MultiPolygon } from "./contour";
 import { type Direction, headKey, localOf, type Reached, search, tileOf } from "./search";
 import { type LngLat, snap, type Start } from "./snap";
 import type { Network } from "./source";
@@ -5,21 +7,26 @@ import type { NodeTile } from "./tiles";
 
 export type { LngLat };
 
-export type Cell = readonly [cx: number, cy: number];
-
 export interface IsochroneOptions {
   center: LngLat;
   minutes: number;
-  /** Size of a cell in degrees */
-  deg: number;
   /** `in` (default): the area from which the center is reached. `out`: the area reached from it */
   direction?: Direction;
+  /** Spacing of the grid of times that the outline is drawn from (m). Default 30 */
+  spacing?: number;
+  /** How far from a road the area reaches, on foot at 80 m a minute (m). Default 60 */
+  offRoad?: number;
 }
 
 const E7 = 1e-7;
+/** Walking speed off the road (m a minute), the same as the walk profile */
+export const OFF_ROAD_SPEED = 80;
 
-/** Cells that the reached roads pass through, including the reached part of roads cut by the limit */
-async function cells(network: Network, r: Reached, deg: number, start: Start): Promise<Cell[]> {
+/** A piece of road a → b with the minutes at a and the minutes it takes to b */
+type Visit = (ax: number, ay: number, bx: number, by: number, t: number, w: number) => void;
+
+/** Calls `visit` for each piece of the reached roads, in degrees, cut where the limit runs out */
+async function roads(network: Network, r: Reached, start: Start): Promise<(visit: Visit) => void> {
   const reachedTiles = [...r.minutes].filter(([, m]) => m.some((t) => t <= r.limit)).map(([t]) => t);
   const coords = new Map<number, NodeTile>();
   const need = async (tile: number) => {
@@ -28,49 +35,109 @@ async function cells(network: Network, r: Reached, deg: number, start: Start): P
     if (n) coords.set(tile, n);
   };
   await Promise.all(reachedTiles.map(need));
-  const keys = new Set<number>();
-  const mark = (lon: number, lat: number) => keys.add(Math.floor(lon / deg) * 1_000_000 + Math.floor(lat / deg));
-  const step = deg / 4;
-  /** Mark the cells along a → b, up to the given fraction of the way */
-  const line = (ax: number, ay: number, bx: number, by: number, ratio: number) => {
-    const [dx, dy] = [(bx - ax) * ratio, (by - ay) * ratio];
-    const steps = Math.ceil(Math.hypot(dx, dy) / step);
-    for (let i = 1; i <= steps; i++) mark(ax + (dx * i) / steps, ay + (dy * i) / steps);
-  };
-  // The road between the snapped point and the ends of its arcs, as far as the limit reaches
-  mark(...start.point);
-  for (const [lng, lat, t] of start.ends) line(...start.point, lng, lat, t > 0 ? Math.min(1, r.limit / t) : 1);
+  const heads = new Set<number>();
   for (const tile of reachedTiles) {
     const g = r.graphs.get(tile)!;
     const m = r.minutes.get(tile)!;
     const s = g[r.direction];
-    const n = coords.get(tile);
-    if (!n) continue;
     for (let v = 0; v < g.n; v++) {
-      const t = m[v];
-      if (!(t <= r.limit)) continue;
-      const [ax, ay] = [n.lon[v] * E7, n.lat[v] * E7];
-      mark(ax, ay);
-      for (let p = s.first[v]; p < s.first[v + 1]; p++) {
-        const k = headKey(g, tile, s, p);
-        if (!coords.has(tileOf(k))) await need(tileOf(k));
-        const nb = coords.get(tileOf(k));
-        if (!nb) continue;
-        const w = s.time[p] / 600;
-        line(ax, ay, nb.lon[localOf(k)] * E7, nb.lat[localOf(k)] * E7, w > 0 ? Math.min(1, (r.limit - t) / w) : 1);
+      if (!(m[v] <= r.limit)) continue;
+      for (let p = s.first[v]; p < s.first[v + 1]; p++) heads.add(tileOf(headKey(g, tile, s, p)));
+    }
+  }
+  await Promise.all([...heads].map(need));
+  return (visit) => {
+    for (const [lng, lat, t] of start.ends) visit(...start.point, lng, lat, 0, t);
+    for (const tile of reachedTiles) {
+      const g = r.graphs.get(tile)!;
+      const m = r.minutes.get(tile)!;
+      const s = g[r.direction];
+      const n = coords.get(tile);
+      if (!n) continue;
+      for (let v = 0; v < g.n; v++) {
+        const t = m[v];
+        if (!(t <= r.limit)) continue;
+        const [ax, ay] = [n.lon[v] * E7, n.lat[v] * E7];
+        for (let p = s.first[v]; p < s.first[v + 1]; p++) {
+          const k = headKey(g, tile, s, p);
+          const nb = coords.get(tileOf(k));
+          if (nb) visit(ax, ay, nb.lon[localOf(k)] * E7, nb.lat[localOf(k)] * E7, t, s.time[p] / 600);
+        }
+      }
+    }
+  };
+}
+
+/**
+ * Lays the minutes of the reached roads on a grid: each point of the grid takes the least minutes
+ * of a road point near it plus the walk from there, up to about `offRoad` meters from the road
+ */
+function timeGrid(forEach: (visit: Visit) => void, limit: number, center: LngLat, spacing: number, offRoad: number): Grid {
+  const kx = 111_320 * Math.cos((center.lat * Math.PI) / 180);
+  const ky = 110_574;
+  let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
+  forEach((ax, ay, bx, by) => {
+    minX = Math.min(minX, ax, bx);
+    maxX = Math.max(maxX, ax, bx);
+    minY = Math.min(minY, ay, by);
+    maxY = Math.max(maxY, ay, by);
+  });
+  const margin = offRoad + 2 * spacing;
+  const x0 = minX - margin / kx;
+  const y0 = minY - margin / ky;
+  const dx = spacing / kx;
+  const dy = spacing / ky;
+  const w = Math.ceil((maxX - x0) / dx + margin / spacing) + 1;
+  const h = Math.ceil((maxY - y0) / dy + margin / spacing) + 1;
+  let values = new Float32Array(w * h).fill(Infinity);
+  // Each road point gives its minutes, plus the walk, to the nearest grid point
+  forEach((ax, ay, bx, by, t, wMin) => {
+    // Only the part of the road reached within the limit
+    const ratio = wMin > 0 ? Math.min(1, (limit - t) / wMin) : 1;
+    const length = Math.hypot((bx - ax) * kx, (by - ay) * ky) * ratio;
+    const steps = Math.max(1, Math.ceil(length / (spacing / 2)));
+    for (let i = 0; i <= steps; i++) {
+      const s = (ratio * i) / steps;
+      const [fi, fj] = [(ax + (bx - ax) * s - x0) / dx, (ay + (by - ay) * s - y0) / dy];
+      const [ci, cj] = [Math.round(fi), Math.round(fj)];
+      const k = cj * w + ci;
+      const v = t + wMin * s + (Math.hypot(ci - fi, cj - fj) * spacing) / OFF_ROAD_SPEED;
+      if (v < values[k]) values[k] = v;
+    }
+  });
+  // Then spreads to the neighbors on foot, one grid step at a time, as far as `offRoad`
+  const [side, diagonal] = [spacing / OFF_ROAD_SPEED, (spacing * Math.SQRT2) / OFF_ROAD_SPEED];
+  for (let n = 0; n < Math.round(offRoad / spacing); n++) {
+    const prev = values;
+    values = prev.slice();
+    for (let j = 1; j < h - 1; j++) {
+      for (let i = 1; i < w - 1; i++) {
+        const k = j * w + i;
+        const v = Math.min(
+          prev[k - 1] + side,
+          prev[k + 1] + side,
+          prev[k - w] + side,
+          prev[k + w] + side,
+          prev[k - w - 1] + diagonal,
+          prev[k - w + 1] + diagonal,
+          prev[k + w - 1] + diagonal,
+          prev[k + w + 1] + diagonal,
+        );
+        if (v < values[k]) values[k] = v;
       }
     }
   }
-  return [...keys].map((key): Cell => {
-    const cx = Math.round(key / 1_000_000);
-    return [cx, key - cx * 1_000_000];
-  });
+  return { x0, y0, dx, dy, w, h, values };
 }
 
-/** The area from which the center is reached within `minutes` (or reached from it), as cells */
-export async function isochrone(network: Network, options: IsochroneOptions): Promise<Cell[]> {
-  const { center, minutes, deg, direction = "in" } = options;
+/** The area from which the center is reached within `minutes` (or reached from it) */
+export async function isochrone(network: Network, options: IsochroneOptions): Promise<MultiPolygon> {
+  const { center, minutes, direction = "in", spacing = 30, offRoad = 60 } = options;
   const start = await snap(network, center, direction);
-  if (!start) return [];
-  return cells(network, await search(network, start.origins, minutes, direction), deg, start);
+  if (!start) return { type: "MultiPolygon", coordinates: [] };
+  const reached = await search(network, start.origins, minutes, direction);
+  const forEach = await roads(network, reached, start);
+  // Grid points out of reach of any road count as a step beyond the limit, so the outline falls
+  // between them and the last points reached
+  return contour(timeGrid(forEach, minutes, center, spacing, offRoad), minutes, minutes + offRoad / OFF_ROAD_SPEED);
 }
