@@ -1,6 +1,6 @@
-import { type Direction, headKey, localOf, nodeKey, type Reached, reachedCount, search, tileOf } from "./search";
-import { type Network, tileAt } from "./source";
-import type { NodeTile } from "./tiles";
+import { type Direction, headKey, localOf, nodeKey, type Reached, reachedCount, search, tileOf } from "./search.js";
+import { type Network, tileAt } from "./source.js";
+import type { NodeTile } from "./tiles.js";
 
 export interface LngLat {
   lng: number;

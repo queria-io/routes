@@ -1,6 +1,6 @@
-import { MinHeap } from "./heap";
-import type { Network } from "./source";
-import type { ProfileTile, Section } from "./tiles";
+import { MinHeap } from "./heap.js";
+import type { Network } from "./source.js";
+import type { ProfileTile, Section } from "./tiles.js";
 
 /** A node as one number: tile ID × 2^24 + local number */
 export const nodeKey = (tile: number, local: number) => tile * 2 ** 24 + local;
