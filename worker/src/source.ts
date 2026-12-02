@@ -41,6 +41,9 @@ const archives = async (store: Store, v: Version): Promise<Map<string, string>> 
       }),
     ),
   );
+  // 列が無いと readRows は黙って外すので、ここで断って次のリクエストで読み直す
+  if (rows.flat().some((r) => !r.name || !r.sha256))
+    throw new Unavailable(`${TILES_TABLE} has a row without name or sha256`);
   return new Map(rows.flat().map((r) => [r.name, r.sha256]));
 };
 

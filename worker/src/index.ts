@@ -7,6 +7,7 @@ import { cellsToPolygon, isochrone, matrix } from "@queria-io/routing";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
 
+import { memoryBudget } from "./budget";
 import { checkKey, type KeyService } from "./keys";
 import { fromDataset, type Loaded, Unavailable } from "./source";
 
@@ -26,13 +27,12 @@ const ATTRIBUTION = ["© OpenStreetMap contributors"];
 
 /**
  * 移動手段ごとの分数の上限と、到達圏を塗るマスの大きさ (度)。車は範囲が広いのでマスを粗くする。
- * 上限は東京都心で測ったメモリと時間から決めた (README.md の「負荷」)。車 30 分は経路タイルを 60MB ほど持つので、
- * isolate の 128MB に 2 つは入らない。車は isolate の中で 1 つずつ計算する (heavy)。所要時間 (/v1/matrix) も同じ列に並ぶ
+ * mb は上限の分数で計算するときに持つ経路タイルのメモリ。東京都心 (新宿駅) で測った値 (README.md の「負荷」)
  */
 export const MODES = {
-  walk: { maxMinutes: 60, deg: 0.001, heavy: false },
-  bike: { maxMinutes: 60, deg: 0.001, heavy: false },
-  car: { maxMinutes: 30, deg: 0.003, heavy: true },
+  walk: { maxMinutes: 60, deg: 0.001, mb: 15 },
+  bike: { maxMinutes: 60, deg: 0.001, mb: 30 },
+  car: { maxMinutes: 30, deg: 0.003, mb: 65 },
 } as const;
 
 /**
@@ -55,13 +55,14 @@ const MATRIX_TILE_BYTES = 24e6;
 /** 不動産の表示に関する公正競争規約の徒歩の速さ (道路距離 80m を 1 分)。経路タイルの徒歩も同じ速さ */
 const WALK_M_PER_MIN = 80;
 
-/** 重い計算を isolate の中で 1 つずつ流す。前の計算が失敗しても次は流す */
-let heavyQueue: Promise<unknown> = Promise.resolve();
-const oneAtATime = <T>(run: () => Promise<T>): Promise<T> => {
-  const next = heavyQueue.then(run, run);
-  heavyQueue = next.catch(() => undefined);
-  return next;
-};
+/**
+ * isolate のメモリ (128MB) のうち計算に使う枠。読む範囲の面積は分数の 2 乗に比例するので、計算のメモリも
+ * 上限の分数での値に (分数 / 上限)² を掛けて見積もる。枠に入らない計算は、前の計算が終わるまで待つ
+ */
+const BUDGET_MB = 96;
+const budget = memoryBudget(BUDGET_MB);
+export const memoryOf = (mode: keyof typeof MODES, minutes: number): number =>
+  Math.max(1, MODES[mode].mb * (minutes / MODES[mode].maxMinutes) ** 2);
 
 type ErrorCode =
   | "invalid_request"
@@ -140,9 +141,11 @@ export const makeApp = (load: Load) => {
 
   app.use("*", cors({ origin: "*", allowMethods: ["GET", "POST"] }));
 
-  // API キーと Origin を照合し、回数の上限を数える (src/keys.ts)。経路タイルを読む前に断る
+  // API キーと Origin を照合し、回数の上限を数える (src/keys.ts)。経路タイルを読む前に断る。
+  // 道ごとの受けるメソッド (所要時間は POST、ほかは GET) 以外は 405 で返すので、照合せず回数にも数えない
   app.use("/v1/*", async (c, next) => {
-    if (c.req.method === "OPTIONS") return next();
+    const accepted = c.req.path === "/v1/matrix" ? ["POST"] : ["GET", "HEAD"];
+    if (!accepted.includes(c.req.method)) return next();
     const checked = await checkKey(c.env.KEYS, "routing", c.req.raw);
     if (!checked.ok) return fail(c, checked.code, checked.message);
     return next();
@@ -226,7 +229,7 @@ export const makeApp = (load: Load) => {
 
   app.openapi(isochroneRoute, async (c) => {
     const { lng, lat, minutes, mode, direction } = c.req.valid("query");
-    const { maxMinutes, deg, heavy } = MODES[mode];
+    const { maxMinutes, deg } = MODES[mode];
     if (minutes > maxMinutes) {
       const message = `minutes: ${mode} は ${maxMinutes} 分までです`;
       return c.json({ error: { code: "invalid_request", message } }, 400, {
@@ -238,13 +241,13 @@ export const makeApp = (load: Load) => {
     });
     const compute = () =>
       isochrone(loaded.network(mode), { center: { lng, lat }, minutes, deg, direction });
-    const cells = await (heavy ? oneAtATime(compute) : compute());
+    const cells = await budget(memoryOf(mode, minutes), compute);
     return c.json(
       {
         type: "Feature" as const,
         geometry: cellsToPolygon(cells, deg),
         properties: { mode, minutes, direction, cell_deg: deg, cells: cells.length },
-        source: { dataset: "queria/routing", version: loaded.version, attribution: ATTRIBUTION },
+        source: { dataset: c.env.DATASET, version: loaded.version, attribution: ATTRIBUTION },
       },
       200,
       { "Content-Type": "application/geo+json", "Cache-Control": "public, max-age=3600" },
@@ -344,8 +347,8 @@ export const makeApp = (load: Load) => {
     const loaded = await load(c.env, waitUntilOf(c)).catch((e: unknown) => {
       throw new Unavailable("経路タイルを読めません", { cause: e });
     });
-    // 所要時間は探索を何度も行い、読んだタイルも持つので、どの移動手段も isolate の中で 1 つずつ計算する
-    const m = await oneAtATime(() =>
+    // 所要時間は探索を何度も行い、読んだタイルも持つので、どの移動手段も枠を全部取って isolate の中で 1 つずつ計算する
+    const m = await budget(BUDGET_MB, () =>
       matrix(loaded.network(mode, { maxBytes: MATRIX_TILE_BYTES }), {
         sources,
         targets,
@@ -364,7 +367,7 @@ export const makeApp = (load: Load) => {
         }),
         sources: m.sources.map(snapped),
         targets: m.targets.map(snapped),
-        source: { dataset: "queria/routing", version: loaded.version, attribution: ATTRIBUTION },
+        source: { dataset: c.env.DATASET, version: loaded.version, attribution: ATTRIBUTION },
       },
       200,
       { "Cache-Control": "no-store" },

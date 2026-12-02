@@ -192,6 +192,20 @@ describe("POST /v1/matrix", () => {
     expect(body.listing_minutes).toBeUndefined();
   });
 
+  it("checks the key of a POST", async () => {
+    const KEYS = {
+      check: async () => ({
+        ok: false as const,
+        status: 401 as const,
+        code: "invalid_key" as const,
+        message: "無効なキー",
+      }),
+    };
+    const res = await post({ sources: [east(0)], targets: [east(100)] }, { ...env, KEYS });
+
+    expect(res.status).toBe(401);
+  });
+
   it("refuses too many points, too many minutes and a GET", async () => {
     const many = Array.from({ length: 11 }, () => east(0));
 
