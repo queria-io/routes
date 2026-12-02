@@ -29,8 +29,9 @@ def tile_of(lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
     x = np.floor((lon + 180) / 360 * n).astype(np.int64)
     r = np.radians(lat)
     y = np.floor((1 - np.log(np.tan(r) + 1 / np.cos(r)) / math.pi) / 2 * n).astype(np.int64)
-    ids = {(a, b): zxy_to_tileid(ZOOM, a, b) for a, b in set(zip(x.tolist(), y.tolist()))}
-    return np.array([ids[(a, b)] for a, b in zip(x.tolist(), y.tolist())], dtype=np.int64)
+    cells, inverse = np.unique(x * n + y, return_inverse=True)
+    ids = np.array([zxy_to_tileid(ZOOM, int(c // n), int(c % n)) for c in cells], dtype=np.int64)
+    return ids[inverse]
 
 
 def read(edges_path: str, nodes_path: str):
@@ -54,12 +55,17 @@ def number_nodes(nodes):
     lon, lat = nodes["longitude"], nodes["latitude"]
     tile = tile_of(lon, lat)
     order = np.lexsort((lon, lat, tile))
-    local = np.empty(len(order), dtype=np.int64)
+    local = np.empty(len(order), dtype=np.int32)
     starts = np.r_[0, np.flatnonzero(np.diff(tile[order])) + 1]
-    for s, e in zip(starts, np.r_[starts[1:], len(order)]):
-        local[order[s:e]] = np.arange(e - s)
-    index = {int(i): k for k, i in enumerate(nodes["node_id"])}
-    return tile, local, index
+    ends = np.r_[starts[1:], len(order)]
+    local[order] = np.arange(len(order)) - np.repeat(starts, ends - starts)
+    return tile, local, order, starts
+
+
+def rows_of(node_id: np.ndarray, ids) -> np.ndarray:
+    """Row numbers of node IDs in the node table."""
+    by_id = np.argsort(node_id, kind="stable")
+    return by_id[np.searchsorted(node_id, np.asarray(ids), sorter=by_id)].astype(np.int32)
 
 
 def arcs(edges, profile: str):
@@ -74,7 +80,7 @@ def arcs(edges, profile: str):
         fwd = bwd = ok
         seconds = length * 60 / (WALK_M_PER_MIN if profile == "walk" else BIKE_M_PER_MIN)
         start = np.ones(len(length), dtype=bool)
-    time = np.minimum(np.round(seconds * 10), MAX_TIME).astype(np.int64)
+    time = np.minimum(np.round(seconds * 10), MAX_TIME).astype(np.uint16)
     a, b = edges["_from"], edges["_to"]
     tail = np.r_[a[fwd], b[bwd]]
     head = np.r_[b[fwd], a[bwd]]
@@ -82,7 +88,8 @@ def arcs(edges, profile: str):
 
 
 def section(n, tail_local, head_ref, time, start):
-    order = np.lexsort((head_ref, tail_local))
+    # Every field is a key, so the order does not depend on the order the edges were read in
+    order = np.lexsort((start, time, head_ref, tail_local))
     first = np.searchsorted(tail_local[order], np.arange(n + 1), side="left").astype("<u4")
     return b"".join([
         np.uint32(len(order)).tobytes(),
@@ -93,18 +100,36 @@ def section(n, tail_local, head_ref, time, start):
     ])
 
 
+def groups(keys: np.ndarray):
+    """For each distinct key, the positions holding it."""
+    order = np.argsort(keys, kind="stable")
+    sorted_keys = keys[order]
+    starts = np.r_[0, np.flatnonzero(np.diff(sorted_keys)) + 1]
+    ends = np.r_[starts[1:], len(order)]
+    return {int(sorted_keys[s]): order[s:e] for s, e in zip(starts, ends)}
+
+
 def profile_tiles(profile, tile, local, counts, tail, head, time, start, symmetric):
     """Bytes of each profile tile, by tile ID."""
     out = {}
+    empty = np.zeros(0, dtype=np.int64)
+    leaving = groups(tile[tail])
+    entering = groups(tile[head])
     for t, n in counts.items():
         # out: arcs whose tail is in t. in: arcs whose head is in t, reversed
-        o = tile[tail] == t
-        i = tile[head] == t
-        ext_rows = np.unique(np.r_[head[o][tile[head[o]] != t], tail[i][tile[tail[i]] != t]])
-        ext_index = {int(r): k for k, r in enumerate(ext_rows)}
+        o = leaving.get(t, empty)
+        i = entering.get(t, empty)
+        # External nodes in (tile, local) order, so the tile does not depend on the order of the input
+        ext_sorted = np.unique(np.r_[head[o][tile[head[o]] != t], tail[i][tile[tail[i]] != t]])
+        by_tile = np.lexsort((local[ext_sorted], tile[ext_sorted]))
+        ext_rows = ext_sorted[by_tile]
+        rank = np.empty(len(by_tile), dtype=np.int64)
+        rank[by_tile] = np.arange(len(by_tile))
 
         def ref(rows):
-            return np.array([local[r] if tile[r] == t else n + ext_index[int(r)] for r in rows], dtype=np.int64)
+            inside = tile[rows] == t
+            at = np.minimum(np.searchsorted(ext_sorted, rows), max(len(ext_sorted) - 1, 0))
+            return np.where(inside, local[rows], n + (rank[at] if len(rank) else 0)).astype(np.int64)
 
         parts = [
             b"QRP1",
@@ -148,19 +173,18 @@ def main(edges_path: str, nodes_path: str, out_dir: str) -> None:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     nodes, edges = read(edges_path, nodes_path)
-    tile, local, index = number_nodes(nodes)
-    edges["_from"] = np.array([index[int(i)] for i in edges["from_node"]], dtype=np.int64)
-    edges["_to"] = np.array([index[int(i)] for i in edges["to_node"]], dtype=np.int64)
+    tile, local, order, starts = number_nodes(nodes)
+    edges["_from"] = rows_of(nodes["node_id"], edges["from_node"])
+    edges["_to"] = rows_of(nodes["node_id"], edges["to_node"])
     ids, n = np.unique(tile, return_counts=True)
     counts = dict(zip(ids.tolist(), n.tolist()))
     lon, lat = nodes["longitude"], nodes["latitude"]
     bounds = (float(lon.min()), float(lat.min()), float(lon.max()), float(lat.max()))
 
     node_tiles = {}
-    for t in counts:
-        rows = np.flatnonzero(tile == t)
-        rows = rows[np.argsort(local[rows])]
-        node_tiles[t] = b"".join([
+    for s, e in zip(starts, np.r_[starts[1:], len(order)]):
+        rows = order[s:e]
+        node_tiles[int(tile[rows[0]])] = b"".join([
             b"QRN1",
             np.uint32(len(rows)).tobytes(),
             np.round(lon[rows] * 1e7).astype("<i4").tobytes(),

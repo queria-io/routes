@@ -1,0 +1,22 @@
+name: "routing"
+version: "1.0.0"
+
+profile: "routing"
+
+model-paths: ["models"]
+macro-paths: ["shared/macros"]
+
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  routing:
+    +database: routing
+    main:
+      raw:
+        +materialized: ephemeral
+      stg:
+        +materialized: ephemeral
+      mart:
+        +materialized: table
