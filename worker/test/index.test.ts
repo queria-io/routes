@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { memoryNetwork, twoWay } from "../../js/test/fixture";
-import { listingMinutes, type Load, makeApp } from "../src/index";
+import { meshCell, meshCode } from "@queria-io/routing";
+import { listingMinutes, type Load, type LoadStats, makeApp } from "../src/index";
 
 /** 東西に 100m おきの 40 個の節点を結ぶ道。徒歩で 1 区間 75 秒 (分速 80m) */
 const ORIGIN = { lng: 139.4385, lat: 35.7108 };
@@ -14,8 +15,27 @@ const { network } = memoryNetwork(
   twoWay(lon.slice(1).map((_, i) => [i, i + 1, 75])),
 );
 const load: Load = async () => ({ version: "routing-20261202-abcdef12", network: () => network });
-const app = makeApp(load);
-const env = { DATASET: "queria/routing" };
+/** 中心の 250m メッシュに 1,000 人・400 世帯が住む */
+const centerMesh = meshCode(
+  [Math.floor(ORIGIN.lng / meshCell(250).lng), Math.floor(ORIGIN.lat / meshCell(250).lat)],
+  250,
+);
+const loadStats: LoadStats = async () => ({
+  version: "area_profile-20261202-abcdef12",
+  rows: async (codes) =>
+    codes.includes(centerMesh)
+      ? [
+          {
+            mesh_code: centerMesh,
+            census_population: 1000n,
+            census_households: 400n,
+            census_population_65_over: null,
+          },
+        ]
+      : [],
+});
+const app = makeApp(load, loadStats);
+const env = { DATASET: "queria/routing", STATS_DATASET: "queria/area_profile" };
 const get = (query: string) => app.request(`/v1/isochrone?${query}`, {}, env);
 
 type Body = {
@@ -41,7 +61,7 @@ describe("GET /v1/isochrone", () => {
       mode: "walk",
       minutes: 5,
       direction: "in",
-      cell_deg: 0.001,
+      spacing_m: 30,
     });
     expect(body.source).toEqual({
       dataset: "queria/routing",
@@ -54,13 +74,35 @@ describe("GET /v1/isochrone", () => {
     expect(Math.max(...xs) - Math.min(...xs)).toBeLessThan(0.011);
   });
 
+  it("apportions the census population of the meshes the area covers", async () => {
+    const res = await get("lng=139.4385&lat=35.7108&minutes=5&stats=census");
+    const body = await json(res);
+    const census = (body.properties.stats as { census: Record<string, unknown> }).census;
+
+    expect(res.status).toBe(200);
+    expect(census.meshes).toBe(1);
+    expect(census.population).toBeGreaterThan(0);
+    expect(census.population).toBeLessThan(1000);
+    expect(census.population_65_over).toBe(0);
+    expect(census.source).toEqual({
+      dataset: "queria/area_profile",
+      version: "area_profile-20261202-abcdef12",
+      attribution: expect.any(Array),
+    });
+  });
+
+  it("leaves out stats unless asked", async () => {
+    const body = await json(await get("lng=139.4385&lat=35.7108&minutes=5"));
+
+    expect(body.properties.stats).toBeUndefined();
+  });
+
   it("returns an empty area where there is no road", async () => {
     const res = await get("lng=140.5&lat=36.5&minutes=10");
     const body = await json(res);
 
     expect(res.status).toBe(200);
     expect(body.geometry.coordinates).toEqual([]);
-    expect(body.properties.cells).toBe(0);
   });
 
   it("refuses more minutes than the mode allows", async () => {

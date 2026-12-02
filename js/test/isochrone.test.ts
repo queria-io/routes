@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { MultiPolygon } from "../src/contour";
 import { isochrone } from "../src/isochrone";
 import { nodeKey, reachedCount, search } from "../src/search";
 import { parseProfileTile } from "../src/tiles";
@@ -9,6 +10,17 @@ const ORIGIN = { lng: 139.4385, lat: 35.7108 };
 /** Longitudes of nodes on an east-west line, x in units of gridM meters from ORIGIN */
 const line = (xs: number[], gridM: number) =>
   xs.map((x) => ORIGIN.lng + (x * gridM) / (111_320 * Math.cos((ORIGIN.lat * Math.PI) / 180)));
+
+/** Whether a point lies in the area (even-odd over all rings) */
+const covers = (area: MultiPolygon, lng: number, lat = ORIGIN.lat) =>
+  area.coordinates.flat().reduce(
+    (odd, ring) =>
+      ring.slice(1).reduce((o, [nx, ny], i) => {
+        const [x, y] = ring[i];
+        return y > lat !== ny > lat && lng < ((nx - x) * (lat - y)) / (ny - y) + x ? !o : o;
+      }, odd),
+    false,
+  );
 
 describe("tiles", () => {
   it("reads both sections of a one-way arc", () => {
@@ -43,23 +55,20 @@ describe("isochrone", () => {
     const lat = [ORIGIN.lat, ORIGIN.lat, ...Array.from({ length: 40 }, () => ORIGIN.lat + 50 / 110_574)];
     const roads = Array.from({ length: 39 }, (_, i): [number, number, number] => [i + 2, i + 3, 7.5]);
     const { network } = memoryNetwork(lon, lat, twoWay([[0, 1, 7.5], ...roads]));
-    const cells = await isochrone(network, { center: ORIGIN, minutes: 1, deg: 0.0001 });
+    const area = await isochrone(network, { center: ORIGIN, minutes: 1, spacing: 5, offRoad: 10 });
 
-    expect(cells.length).toBeGreaterThan(2);
+    expect(covers(area, line([3], 10)[0], ORIGIN.lat + 50 / 110_574)).toBe(true);
   });
 
   it("paints the road around the center when neither end is within the limit", async () => {
     // A 900 m road (11.25 minutes on foot) with the center in the middle. 2 minutes reach 160 m each way
     const lon = line([-450, 450], 1);
     const { network } = memoryNetwork(lon, lon.map(() => ORIGIN.lat), twoWay([[0, 1, 675]]));
-    const deg = 0.0001;
-    const xs = (await isochrone(network, { center: ORIGIN, minutes: 2, deg })).map(([cx]) => cx);
-    const at = (m: number) => Math.floor(line([m], 1)[0] / deg);
+    const area = await isochrone(network, { center: ORIGIN, minutes: 2, spacing: 10, offRoad: 20 });
+    const at = (m: number) => covers(area, line([m], 1)[0]);
 
-    expect(xs).toContain(at(0));
-    expect(xs).toContain(at(-150));
-    expect(xs).toContain(at(150));
-    expect(xs).not.toContain(at(-250));
+    expect([at(0), at(-150), at(150)]).toEqual([true, true, true]);
+    expect([at(-250), at(250)]).toEqual([false, false]);
   });
 
   it("paints a one-way road from the center back to where it can be entered", async () => {
@@ -68,14 +77,11 @@ describe("isochrone", () => {
     const lon = line([0, 1000], 1);
     const center = { lng: line([900], 1)[0], lat: ORIGIN.lat };
     const { network } = memoryNetwork(lon, lon.map(() => ORIGIN.lat), [{ from: 0, to: 1, seconds: 60 }]);
-    const deg = 0.0001;
-    const xs = (await isochrone(network, { center, minutes: 0.5, deg })).map(([cx]) => cx);
-    const at = (m: number) => Math.floor(line([m], 1)[0] / deg);
+    const area = await isochrone(network, { center, minutes: 0.5, spacing: 10, offRoad: 20 });
+    const at = (m: number) => covers(area, line([m], 1)[0]);
 
-    expect(xs).toContain(at(900));
-    expect(xs).toContain(at(500));
-    expect(xs).not.toContain(at(300));
-    expect(xs).not.toContain(at(950));
+    expect([at(900), at(500)]).toEqual([true, true]);
+    expect([at(300), at(950)]).toEqual([false, false]);
   });
 });
 
@@ -95,7 +101,7 @@ describe("Valhalla isochrone cases", () => {
   });
 
   it("LongEdge: a long road b-f is inside the area up to the point the limit reaches", async () => {
-    // a-b is 100 m, b-f 1,600 m (20 minutes at 80 m/min). 15 minutes from a reach 40% of b-f
+    // a-b is 100 m, b-f 1,600 m (20 minutes at 80 m/min). 15 minutes from a reach 68.75% of b-f
     const lon = line([0, 1, 17], 100);
     const lat = lon.map(() => ORIGIN.lat);
     // Thirty short roads near a, so that a is not taken for an isolated piece of road
@@ -105,12 +111,10 @@ describe("Valhalla isochrone cases", () => {
       [...lat, ...spurLon.map(() => ORIGIN.lat)],
       twoWay([[0, 1, 75], [1, 2, 1200], [0, 3, 1], ...spurLon.slice(1).map((_, i): [number, number, number] => [i + 3, i + 4, 1])]),
     );
-    const deg = 0.001;
-    const cells = await isochrone(network, { center: { lng: lon[0], lat: ORIGIN.lat }, minutes: 15, deg, direction: "out" });
-    const xs = cells.map(([cx]) => cx);
-    const at = (ratio: number) => Math.floor((lon[1] + (lon[2] - lon[1]) * ratio) / deg);
+    const area = await isochrone(network, { center: { lng: lon[0], lat: ORIGIN.lat }, minutes: 15, direction: "out" });
+    const at = (ratio: number) => covers(area, lon[1] + (lon[2] - lon[1]) * ratio);
 
-    expect(xs).toContain(at(0.4));
-    expect(xs).not.toContain(Math.floor(lon[2] / deg));
+    expect(at(0.65)).toBe(true);
+    expect([at(0.72), at(1)]).toEqual([false, false]);
   });
 });
