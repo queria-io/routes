@@ -1,6 +1,6 @@
 import { open, openParquet, readRows, type Store, tableFiles } from "@queria-io/fdl-js";
 import type { Source } from "pmtiles";
-import { type Network, pmtilesNetwork } from "./source.js";
+import { type Network, pmtilesNetworks } from "./source.js";
 
 /** The table of a routing dataset that lists its archives (name, sha256 of the asset) */
 export const TILES_TABLE = "main.tiles";
@@ -28,14 +28,27 @@ export const storeSource = (store: Store, key: string): Source => ({
 });
 
 /**
- * The network of one profile of a routing dataset, read through `store`
- * (httpStore in a browser, an R2 or service-binding store in a worker)
+ * The networks of every profile of a routing dataset, read through `store` (httpStore in a
+ * browser, an R2 or service-binding store in a worker). The version and its archives are looked
+ * up once and the node tiles are shared by the profiles; a failed lookup is tried again on the
+ * next call
  */
-export async function datasetNetwork(store: Store, profile: string, rev = "HEAD"): Promise<Network> {
-  const archives = await datasetArchives(store, rev);
-  return pmtilesNetwork((name) => {
-    const key = archives.get(name);
-    if (!key) throw new Error(`the dataset has no ${name} archive`);
-    return storeSource(store, key);
-  }, profile);
+export function datasetNetworks(store: Store, rev = "HEAD", size?: number): (profile: string) => Promise<Network> {
+  let opened: Promise<(profile: string) => Network> | undefined;
+  const open = () => {
+    const p = datasetArchives(store, rev).then((archives) =>
+      pmtilesNetworks((name) => {
+        const key = archives.get(name);
+        if (!key) throw new Error(`the dataset has no ${name} archive`);
+        return storeSource(store, key);
+      }, size),
+    );
+    p.catch(() => opened === p && (opened = undefined));
+    return p;
+  };
+  return async (profile) => (await (opened ??= open()))(profile);
 }
+
+/** The network of one profile of a routing dataset (see datasetNetworks) */
+export const datasetNetwork = (store: Store, profile: string, rev = "HEAD"): Promise<Network> =>
+  datasetNetworks(store, rev)(profile);

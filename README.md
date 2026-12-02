@@ -20,10 +20,14 @@ Queria のデータセット `routing` の経路タイルは、名前（`main.ti
 
 ```ts
 import { httpStore } from "@queria-io/fdl-js";
-import { datasetNetwork, isochrone } from "@queria-io/routing";
+import { datasetNetworks, isochrone } from "@queria-io/routing";
 
-const network = await datasetNetwork(httpStore("https://data.queria.io/datasets/queria/routing/"), "walk");
+const networks = datasetNetworks(httpStore("https://data.queria.io/datasets/queria/routing/"));
+const walk = await networks("walk");
+const car = await networks("car");
 ```
+
+`datasetNetworks` はバージョンと一覧の表を 1 度だけ読み、節点のタイルを移動手段のあいだで共有します。読んだタイルはアーカイブごとに最大 512 個（`CACHED_TILES`、引数 `size` で変更できます）まで持ち、超えると最後に使ってから最も時間の経ったものを捨てます。読めなかったタイルは持たず、次の呼び出しで読み直します。
 
 `cells` は到達圏に入るマス（経度・緯度を `deg` で割って切り捨てた整数の組）の配列です。既定では中心に `minutes` 分以内で着ける範囲（`direction: "in"`）を返し、`direction: "out"` で中心から `minutes` 分以内に行ける範囲を返します。
 
