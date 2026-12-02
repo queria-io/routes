@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "queria-routing",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-12-01",
+  "account_id": "57c6a116efc637fc3f21d0affea15508",
+  // routing.queria.io で出す。workers.dev は計測用に残す
+  "workers_dev": true,
+  "routes": [{ "pattern": "routing.queria.io", "custom_domain": true }],
+  "preview_urls": true,
+  "vars": {
+    // 経路タイルのデータセット。data.queria.io/datasets/queria/routing/ の refs/heads/main が指すバージョンを読む (src/source.ts)
+    "DATASET": "queria/routing",
+  },
+  // data.queria.io は同じゾーンの Worker route なので、fetch ではなくサービスバインディングで呼ぶ。
+  // entrypoint の Internal は Queria の API の Worker 用の入口で、トークンなしで公開データを読める
+  "services": [
+    { "binding": "DATA_GATEWAY", "service": "queria-data-gateway", "entrypoint": "Internal" },
+    // API キーの照合と回数の上限 (src/keys.ts)。queria.io の queria-api-keys
+    { "binding": "KEYS", "service": "queria-api-keys" },
+  ],
+  "observability": { "enabled": true, "head_sampling_rate": 1, "issues": { "enabled": true } },
+}

@@ -1,6 +1,6 @@
 import { open, openParquet, readRows, type Store, tableFiles } from "@queria-io/fdl-js";
 import type { Source } from "pmtiles";
-import { type Network, pmtilesNetworks } from "./source.js";
+import { type Network, type NetworkOptions, pmtilesNetworks } from "./source.js";
 
 /** The table of a routing dataset that lists its archives (name, sha256 of the asset) */
 export const TILES_TABLE = "main.tiles";
@@ -33,7 +33,11 @@ export const storeSource = (store: Store, key: string): Source => ({
  * up once and the node tiles are shared by the profiles; a failed lookup is tried again on the
  * next call
  */
-export function datasetNetworks(store: Store, rev = "HEAD", size?: number): (profile: string) => Promise<Network> {
+export function datasetNetworks(
+  store: Store,
+  rev = "HEAD",
+  options?: NetworkOptions,
+): (profile: string) => Promise<Network> {
   let opened: Promise<(profile: string) => Network> | undefined;
   const open = () => {
     const p = datasetArchives(store, rev).then((archives) =>
@@ -41,7 +45,7 @@ export function datasetNetworks(store: Store, rev = "HEAD", size?: number): (pro
         const key = archives.get(name);
         if (!key) throw new Error(`the dataset has no ${name} archive`);
         return storeSource(store, key);
-      }, size),
+      }, options),
     );
     p.catch(() => opened === p && (opened = undefined));
     return p;

@@ -24,16 +24,23 @@ export function headKey(g: ProfileTile, tile: number, s: Section, p: number): nu
   return h < g.n ? nodeKey(tile, h) : nodeKey(g.extTile[h - g.n], g.extLocal[h - g.n]);
 }
 
+export interface SearchOptions {
+  /** Stop after settling this many nodes */
+  maxNodes?: number;
+  /** Called with each node when its minutes are final, in increasing minutes. Returning true stops the search */
+  onSettle?: (key: number, minutes: number) => boolean;
+}
+
 /**
  * Dijkstra over routing tiles, reading a tile when the search first needs it. Origins are
- * node keys with the minutes already spent when leaving them. Stops after maxNodes nodes
+ * node keys with the minutes already spent when leaving them
  */
 export async function search(
   network: Network,
   origins: ReadonlyMap<number, number>,
   limit: number,
   direction: Direction,
-  maxNodes = Infinity,
+  { maxNodes = Infinity, onSettle }: SearchOptions = {},
 ): Promise<Reached> {
   const graphs = new Map<number, ProfileTile>();
   const minutes = new Map<number, Float64Array>();
@@ -46,8 +53,9 @@ export async function search(
     if (m) m[localOf(key)] = t;
     else {
       pending.set(key, t);
-      // Start reading the tile now, so that it is there when the node is settled
-      void network.profile(tileOf(key));
+      // Start reading the tile now, so that it is there when the node is settled. A failed read
+      // is reported when the node is settled and the tile is read again
+      network.profile(tileOf(key)).catch(() => undefined);
     }
     heap.push(t, key);
   };
@@ -74,7 +82,7 @@ export async function search(
     const tile = tileOf(key);
     const g = graphs.get(tile) ?? (await open(tile));
     if (!g || t > best(key)) continue;
-    if (++settled >= maxNodes) break;
+    if (++settled >= maxNodes || onSettle?.(key, t)) break;
     const s = g[direction];
     const v = localOf(key);
     for (let p = s.first[v]; p < s.first[v + 1]; p++) {

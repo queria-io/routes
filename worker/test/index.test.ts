@@ -1,0 +1,249 @@
+import { describe, expect, it } from "vitest";
+import { memoryNetwork, twoWay } from "../../js/test/fixture";
+import { listingMinutes, type Load, makeApp } from "../src/index";
+
+/** 東西に 100m おきの 40 個の節点を結ぶ道。徒歩で 1 区間 75 秒 (分速 80m) */
+const ORIGIN = { lng: 139.4385, lat: 35.7108 };
+const lon = Array.from(
+  { length: 40 },
+  (_, i) => ORIGIN.lng + ((i - 20) * 100) / (111_320 * Math.cos((ORIGIN.lat * Math.PI) / 180)),
+);
+const { network } = memoryNetwork(
+  lon,
+  lon.map(() => ORIGIN.lat),
+  twoWay(lon.slice(1).map((_, i) => [i, i + 1, 75])),
+);
+const load: Load = async () => ({ version: "routing-20261202-abcdef12", network: () => network });
+const app = makeApp(load);
+const env = { DATASET: "queria/routing" };
+const get = (query: string) => app.request(`/v1/isochrone?${query}`, {}, env);
+
+type Body = {
+  type: string;
+  geometry: { type: string; coordinates: [number, number][][][] };
+  properties: Record<string, unknown>;
+  source: unknown;
+  error: { code: string; message: string };
+};
+const json = async (res: Response): Promise<Body> => (await res.json()) as Body;
+
+describe("GET /v1/isochrone", () => {
+  it("returns the area as a GeoJSON feature with its source", async () => {
+    const res = await get(`lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=5`);
+    const body = await json(res);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("application/geo+json");
+    expect(body.type).toBe("Feature");
+    expect(body.geometry.type).toBe("MultiPolygon");
+    expect(body.geometry.coordinates).toHaveLength(1);
+    expect(body.properties).toMatchObject({
+      mode: "walk",
+      minutes: 5,
+      direction: "in",
+      cell_deg: 0.001,
+    });
+    expect(body.source).toEqual({
+      dataset: "queria/routing",
+      version: "routing-20261202-abcdef12",
+      attribution: ["© OpenStreetMap contributors"],
+    });
+    // 5 分で東西に 400m ずつ。0.001 度 (約 90m) のマスで 9〜10 マス
+    const xs = body.geometry.coordinates[0][0].map(([x]) => x);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(0.008);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeLessThan(0.011);
+  });
+
+  it("returns an empty area where there is no road", async () => {
+    const res = await get("lng=140.5&lat=36.5&minutes=10");
+    const body = await json(res);
+
+    expect(res.status).toBe(200);
+    expect(body.geometry.coordinates).toEqual([]);
+    expect(body.properties.cells).toBe(0);
+  });
+
+  it("refuses more minutes than the mode allows", async () => {
+    const res = await get(`lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=31&mode=car`);
+
+    expect(res.status).toBe(400);
+    expect((await json(res)).error.code).toBe("invalid_request");
+  });
+
+  it("refuses an unknown mode and a point outside Japan", async () => {
+    expect((await get(`lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=5&mode=train`)).status).toBe(
+      400,
+    );
+    expect((await get(`lng=0&lat=0&minutes=5`)).status).toBe(400);
+  });
+
+  it("answers 502 when the tiles cannot be read", async () => {
+    const broken = makeApp(async () => Promise.reject(new Error("down")));
+    const res = await broken.request(
+      `/v1/isochrone?lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=5`,
+      {},
+      env,
+    );
+
+    expect(res.status).toBe(502);
+    expect((await json(res)).error).toEqual({
+      code: "internal",
+      message: "経路タイルを読めません",
+    });
+  });
+
+  it("answers 405 to other methods", async () => {
+    const res = await app.request("/v1/isochrone", { method: "POST" }, env);
+
+    expect(res.status).toBe(405);
+    expect(res.headers.get("allow")).toBe("GET");
+  });
+
+  it("refuses an invalid key before reading the tiles", async () => {
+    let read = false;
+    const keyed = makeApp(async () => ((read = true), { version: "", network: () => network }));
+    const KEYS = {
+      check: async () => ({
+        ok: false as const,
+        status: 401 as const,
+        code: "invalid_key" as const,
+        message: "無効なキー",
+      }),
+    };
+    const res = await keyed.request(
+      `/v1/isochrone?lng=1&lat=1&minutes=1&key=qa_x`,
+      {},
+      { ...env, KEYS },
+    );
+
+    expect(res.status).toBe(401);
+    expect(read).toBe(false);
+  });
+});
+
+const post = (body: unknown, e: Record<string, unknown> = env) =>
+  app.request(
+    "/v1/matrix",
+    { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } },
+    e,
+  );
+/** ORIGIN から東に m メートルの地点 */
+const east = (m: number) => ({
+  lng: ORIGIN.lng + m / (111_320 * Math.cos((ORIGIN.lat * Math.PI) / 180)),
+  lat: ORIGIN.lat,
+});
+
+type MatrixBody = {
+  minutes: (number | null)[][];
+  listing_minutes?: (number | null)[][];
+  sources: ({ lng: number; lat: number; distance_m: number } | null)[];
+  targets: unknown[];
+  max_minutes: number;
+  source: unknown;
+  error: { code: string; message: string };
+};
+
+describe("POST /v1/matrix", () => {
+  it("returns minutes between every source and target, and walking minutes for listings", async () => {
+    const res = await post({ sources: [east(0), east(-300)], targets: [east(410), east(-1000)] });
+    const body = (await res.json()) as MatrixBody;
+
+    expect(res.status).toBe(200);
+    // 410m は 5.125 分。規約の表示は 6 分
+    expect(body.minutes).toEqual([
+      [5.1, 12.5],
+      [8.9, 8.8],
+    ]);
+    expect(body.listing_minutes).toEqual([
+      [6, 13],
+      [9, 9],
+    ]);
+    expect(body.max_minutes).toBe(60);
+    expect(body.sources[0]).toMatchObject({ distance_m: 0 });
+    expect(body.source).toMatchObject({ dataset: "queria/routing" });
+  });
+
+  it("rounds walking minutes for listings up, but not a float error", () => {
+    expect([
+      listingMinutes(5 + 1e-9),
+      // 400.4m (区間ごとの丸めのずれ) は 5 分
+      listingMinutes(400.4 / 80),
+      listingMinutes(5.01),
+      listingMinutes(0),
+      listingMinutes(null),
+    ]).toEqual([5, 5, 6, 0, null]);
+  });
+
+  it("leaves pairs beyond max_minutes and points away from roads empty", async () => {
+    const res = await post({
+      sources: [east(0), { lng: 140.5, lat: 36.5 }],
+      targets: [east(1500)],
+      max_minutes: 10,
+    });
+    const body = (await res.json()) as MatrixBody;
+
+    expect(body.minutes).toEqual([[null], [null]]);
+    expect(body.sources[1]).toBeNull();
+  });
+
+  it("gives no listing minutes except on foot", async () => {
+    const body = (await (
+      await post({ sources: [east(0)], targets: [east(200)], mode: "bike" })
+    ).json()) as MatrixBody;
+
+    expect(body.listing_minutes).toBeUndefined();
+  });
+
+  it("checks the key of a POST", async () => {
+    const KEYS = {
+      check: async () => ({
+        ok: false as const,
+        status: 401 as const,
+        code: "invalid_key" as const,
+        message: "無効なキー",
+      }),
+    };
+    const res = await post({ sources: [east(0)], targets: [east(100)] }, { ...env, KEYS });
+
+    expect(res.status).toBe(401);
+  });
+
+  it("refuses too many points, too many minutes and a GET", async () => {
+    const many = Array.from({ length: 11 }, () => east(0));
+
+    // 車は少ない側の地点数 × max_minutes が 300 まで。11 地点なら 27 分までは受ける
+    expect((await post({ sources: many, targets: many, mode: "car" })).status).toBe(400);
+    expect(
+      (await post({ sources: many, targets: many, mode: "car", max_minutes: 27 })).status,
+    ).toBe(200);
+    expect(
+      (await post({ sources: [east(0)], targets: [east(0)], mode: "car", max_minutes: 31 })).status,
+    ).toBe(400);
+    expect((await post({ sources: [], targets: [east(0)] })).status).toBe(400);
+    expect((await app.request("/v1/matrix", {}, env)).status).toBe(405);
+  });
+
+  it("refuses a body that is not JSON as an invalid request", async () => {
+    const res = await app.request(
+      "/v1/matrix",
+      { method: "POST", body: "{", headers: { "Content-Type": "application/json" } },
+      env,
+    );
+
+    expect(res.status).toBe(400);
+    expect((await json(res)).error.code).toBe("invalid_request");
+  });
+});
+
+describe("other paths", () => {
+  it("answers 404 without checking the key", async () => {
+    let checked = false;
+    const KEYS = {
+      check: async () => ((checked = true), { ok: true as const, tier: "free" as const }),
+    };
+    const res = await app.request("/v1/isochrones", {}, { ...env, KEYS });
+
+    expect(res.status).toBe(404);
+    expect(checked).toBe(false);
+  });
+});
