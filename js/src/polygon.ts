@@ -65,9 +65,33 @@ function rings(edges: Map<string, Point[]>): Ring[] {
       ring.push(next);
       [prev, at] = [at, next];
     }
-    result.push(ring);
+    result.push(...splitAtRepeats(ring));
   }
   return result;
+}
+
+/**
+ * Splits a ring where it passes the same corner twice (a ring that closes on itself through two
+ * cells touching at a corner), so that every ring is simple as OGC Simple Features require. The
+ * pieces become an outer ring and a hole touching it at that corner, or two holes touching there
+ */
+function splitAtRepeats(ring: Ring): Ring[] {
+  const pieces: Ring[] = [];
+  const path: Point[] = [];
+  const at = new Map<string, number>();
+  for (const p of ring) {
+    const k = key(...p);
+    const i = at.get(k);
+    if (i !== undefined) {
+      const loop = path.splice(i);
+      for (const q of loop) at.delete(key(...q));
+      pieces.push(loop);
+    }
+    at.set(k, path.length);
+    path.push(p);
+  }
+  pieces.push(path);
+  return pieces;
 }
 
 /** Drops the corners where a ring goes straight on */
@@ -94,6 +118,22 @@ const besideFirst = ([a, b]: Ring): Point => {
   return [a[0] + dx * 0.5 - dy * 0.25, a[1] + dy * 0.5 + dx * 0.25];
 };
 
+/** Each cell's group of cells connected through shared sides */
+function groups(cells: readonly Cell[]): Map<string, number> {
+  const index = new Map(cells.map(([x, y], i) => [key(x, y), i]));
+  const parent = cells.map((_, i) => i);
+  const root = (i: number): number => {
+    while (parent[i] !== i) i = parent[i] = parent[parent[i]];
+    return i;
+  };
+  for (const [i, [x, y]] of cells.entries()) {
+    for (const j of [index.get(key(x + 1, y)), index.get(key(x, y + 1))]) {
+      if (j !== undefined) parent[root(i)] = root(j);
+    }
+  }
+  return new Map([...index].map(([k, i]) => [k, root(i)]));
+}
+
 /**
  * The outline of a set of cells (from `isochrone`) as a GeoJSON MultiPolygon. Cells that share a
  * side merge into one polygon; an area enclosed by cells becomes a hole
@@ -103,10 +143,24 @@ export function cellsToPolygon(cells: readonly Cell[], deg: number): MultiPolygo
   const outers = all.filter((r) => area2(r) > 0).sort((a, b) => area2(a) - area2(b));
   const holes = all.filter((r) => area2(r) < 0);
   const polygons = outers.map((outer) => ({ outer, holes: [] as Ring[] }));
+  // A ring bounds cells of one group of cells that share sides, so a hole belongs to the outer
+  // ring of the same group. Looking the group up keeps this linear in the number of rings
+  const group = groups(cells);
+  const groupOf = (ring: Ring) => {
+    const [x, y] = besideFirst(ring);
+    return group.get(key(Math.floor(x), Math.floor(y)));
+  };
+  const byGroup = new Map<number | undefined, typeof polygons>();
+  for (const polygon of polygons) {
+    const g = groupOf(polygon.outer);
+    byGroup.set(g, [...(byGroup.get(g) ?? []), polygon]);
+  }
   for (const hole of holes) {
-    // The smallest outer ring around the cells that bound the hole
+    // The smallest outer ring of the group around the cells that bound the hole
     const p = besideFirst(hole);
-    polygons.find(({ outer }) => inside(p, outer))?.holes.push(hole);
+    const candidates = byGroup.get(groupOf(hole)) ?? [];
+    const polygon = candidates.length === 1 ? candidates[0] : candidates.find(({ outer }) => inside(p, outer));
+    polygon?.holes.push(hole);
   }
   const round = (v: number) => Math.round(v * deg * 1e7) / 1e7;
   const lngLat = (ring: Ring) => [...ring, ring[0]].map(([x, y]): [number, number] => [round(x), round(y)]);
