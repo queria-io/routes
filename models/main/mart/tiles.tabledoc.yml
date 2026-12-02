@@ -1,0 +1,32 @@
+$schema: https://tabledoc.queria.io/schemas/table/v1.json
+title: 経路タイル
+description: |-
+  日本の道路網を Web メルカトルのズーム 12 のタイルに分けた経路タイル（PMTiles）の一覧です。1 行が 1 つのアーカイブで、ファイルはこのデータセットのアセットとして保存しています。形式は [routing の仕様](https://github.com/queria-io/routing/blob/main/docs/spec.md)に書いています。
+
+  - `nodes` は節点の座標、`walk`・`bike`・`car` は移動手段ごとの道のつながりと所要時間です。4 つを合わせて 1 つの道路網になります
+  - ファイルは `https://data.queria.io/datasets/queria/routing/assets/<sha256>` から取得できます。npm の `@queria-io/routing` が読んで到達圏を計算します
+  - 所要時間は徒歩が分速 80m、自転車が分速 250m、車が道路の種類ごとの速さ（制限速度が分かればそれを上限）で計算しています
+primary_key: [name]
+sources:
+  - id: osm
+topics:
+  - 到達圏
+  - PMTiles
+columns:
+  - name: name
+    title: アーカイブ名
+    description: nodes・walk・bike・car のどれか
+  - name: sha256
+    title: ファイル
+    description: PMTiles の SHA-256。ファイルはアセットとして保存している
+    asset: true
+  - name: bytes
+    title: バイト数
+  - name: media_type
+    title: メディアタイプ
+  - name: osm_timestamp
+    title: OSM の時点
+    description: 元にした OpenStreetMap の抽出の時点（UTC）
+  - name: source_url
+    title: 出典 URL
+    description: 元にした OpenStreetMap の抽出のファイル

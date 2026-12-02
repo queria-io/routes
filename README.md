@@ -6,6 +6,7 @@
 - `build/`: OpenStreetMap の抽出（`.osm.pbf`）から経路タイルを作る Python のスクリプト
 - `js/`: 経路タイルを読んで到達圏を計算する TypeScript のライブラリ（npm `@queria-io/routing`）
 - `worker/`: 到達圏と所要時間の API（`routing.queria.io/v1/isochrone`・`/v1/matrix`）。Cloudflare Workers で `js/` のライブラリを呼ぶ
+- 直下: 日本の経路タイルを Queria のデータセット `routing` として公開するビルド（`main.py`・`models/`・`tabledoc.yml`）。毎月 `.github/workflows/sync.yml` が OpenStreetMap の日本の抽出から作り直す
 
 ## 使い方
 
@@ -15,6 +16,19 @@ import { isochrone, pmtilesNetwork } from "@queria-io/routing";
 const network = pmtilesNetwork((name) => `https://example.com/tiles/${name}.pmtiles`, "walk");
 const cells = await isochrone(network, { center: { lng: 139.3943, lat: 35.6795 }, minutes: 10, deg: 0.001 });
 ```
+
+Queria のデータセット `routing` の経路タイルは、名前（`main.tiles` の `name`）からアセットを引いて読めます。
+
+```ts
+import { httpStore } from "@queria-io/fdl-js";
+import { datasetNetworks, isochrone } from "@queria-io/routing";
+
+const networks = datasetNetworks(httpStore("https://data.queria.io/datasets/queria/routing/"));
+const walk = await networks("walk");
+const car = await networks("car");
+```
+
+`datasetNetworks` はバージョンと一覧の表を 1 度だけ読み、節点のタイルを移動手段のあいだで共有します。読んだタイルはアーカイブごとに最大 512 個（`CACHED_TILES`、引数 `options.size` で変更できます。`options.maxBytes` でバイト数の上限も置けます）まで持ち、超えると最後に使ってから最も時間の経ったものを捨てます。読めなかったタイルは持たず、次の呼び出しで読み直します。
 
 `cells` は到達圏に入るマス（経度・緯度を `deg` で割って切り捨てた整数の組）の配列です。既定では中心に `minutes` 分以内で着ける範囲（`direction: "in"`）を返し、`direction: "out"` で中心から `minutes` 分以内に行ける範囲を返します。
 
@@ -85,6 +99,16 @@ curl -X POST "https://routing.queria.io/v1/matrix?key=qa_..." -H "Content-Type: 
 1. 中心から最も近い道に中心を寄せ、その道の途中から所要時間を数えます。30 個の節点まで行けない孤立した道は使わず、次に近い道を使います。1km 以内に道が無い地点は寄せません
 2. ダイクストラ法で探索します。隣のタイルの節点に着いたときに、そのタイルを読みます
 3. 時間内に着いた道（時間切れの道は着ける位置まで）が通るマスを到達圏とします
+
+## データセット
+
+`main.py` が OpenStreetMap の日本の抽出（Geofabrik の `japan-latest.osm.pbf`）を取得し、`routing_build.osm` と `routing_build.build` で経路タイルを作って `data/assets/<sha256>` に置き、dbt で一覧の表 `main.tiles` を作ります。`scripts/build.sh` がこれを実行し、fdl で Queria に新しいバージョンとして公開します。手元の抽出で試すときは `OSM_PBF` にそのパスを渡します。
+
+```bash
+git clone https://github.com/queria-io/dataset-shared.git shared
+uv sync
+OSM_PBF=japan-latest.osm.pbf scripts/build.sh
+```
 
 ## 開発
 

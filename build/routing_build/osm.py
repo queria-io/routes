@@ -4,13 +4,21 @@ Ways are cut at junctions. Inside a piece, shape points are dropped while the li
 SHAPE_TOLERANCE_M of the road (Douglas-Peucker), and each edge keeps the length of the road it
 replaces.
 
+The ways are held in flat arrays (one entry per node reference), so a whole country fits in a
+few gigabytes. Node locations are indexed in a file next to the output (sparse_file_array), so
+the extract may hold every node of the country; filtering it to highway ways first
+(`osmium tags-filter EXTRACT w/highway`) makes the read faster.
+
 Usage: python -m routing_build.osm EXTRACT.osm.pbf EDGES_PARQUET NODES_PARQUET
 """
 
 import math
 import sys
+import tempfile
+from array import array
 
 import duckdb
+import numpy as np
 import osmium
 import pyarrow as pa
 
@@ -19,6 +27,8 @@ CAR = {
     "living_street", "service", "road",
 }
 WALK_ONLY = {"footway", "pedestrian", "path", "steps", "track", "cycleway", "bridleway", "corridor"}
+CLASSES = sorted(CAR | WALK_ONLY)
+CLASS_CODE = {c: i for i, c in enumerate(CLASSES)}
 NO_ACCESS = {"no", "private"}
 SHAPE_TOLERANCE_M = 5
 YES = {"yes", "designated", "permissive", "destination", "customers", "delivery"}
@@ -56,42 +66,44 @@ def speed_kmh(tags) -> float | None:
     return float(value) if value.replace(".", "", 1).isdigit() else None
 
 
-def meters(a, b) -> float:
-    k = math.cos(math.radians((a[1] + b[1]) / 2))
-    return math.hypot((b[0] - a[0]) * 111_320 * k, (b[1] - a[1]) * 110_574)
-
-
-def offset(p, a, b) -> float:
-    """Distance in meters from p to the segment a-b."""
-    k = math.cos(math.radians(a[1]))
-    ax, ay, bx, by = 0.0, 0.0, (b[0] - a[0]) * 111_320 * k, (b[1] - a[1]) * 110_574
-    px, py = (p[0] - a[0]) * 111_320 * k, (p[1] - a[1]) * 110_574
-    d2 = bx * bx + by * by
-    f = 0.0 if d2 == 0 else min(1.0, max(0.0, (px * bx + py * by) / d2))
-    return math.hypot(px - bx * f, py - by * f)
-
-
-def keep(points, lo: int, hi: int, out: set[int]) -> None:
-    """Douglas-Peucker: indices between lo and hi to keep."""
-    if hi - lo < 2:
-        return
-    i, d = max(((i, offset(points[i], points[lo], points[hi])) for i in range(lo + 1, hi)), key=lambda x: x[1])
-    if d > SHAPE_TOLERANCE_M:
-        out.add(i)
-        keep(points, lo, i, out)
-        keep(points, i, hi, out)
+def keep(lon: list[float], lat: list[float], lo: int, hi: int, out: list[int]) -> None:
+    """Douglas-Peucker: indices between lo and hi to keep. Distances are measured in meters on a
+    plane around the start of each segment."""
+    stack = [(lo, hi)]
+    while stack:
+        lo, hi = stack.pop()
+        if hi - lo < 2:
+            continue
+        kx = math.cos(math.radians(lat[lo])) * 111_320
+        ax, ay = lon[lo], lat[lo]
+        bx, by = (lon[hi] - ax) * kx, (lat[hi] - ay) * 110_574
+        d2 = bx * bx + by * by
+        best, at = -1.0, lo
+        for i in range(lo + 1, hi):
+            px, py = (lon[i] - ax) * kx, (lat[i] - ay) * 110_574
+            f = 0.0 if d2 == 0 else min(1.0, max(0.0, (px * bx + py * by) / d2))
+            d = math.hypot(px - bx * f, py - by * f)
+            if d > best:
+                best, at = d, i
+        if best > SHAPE_TOLERANCE_M:
+            out.append(at)
+            stack.append((lo, at))
+            stack.append((at, hi))
 
 
 class Roads(osmium.SimpleHandler):
+    """The ways a profile can use, as flat arrays of their node references."""
+
     def __init__(self):
         super().__init__()
-        self.edges = {k: [] for k in (
-            "from_node", "to_node", "length_m", "walk", "bike", "car_forward", "car_backward",
-            "class", "speed_limit_kmh",
-        )}
-        self.nodes: dict[int, tuple[float, float]] = {}
-        self.ways: list = []
-        self.uses: dict[int, int] = {}
+        self.ref = array("q")
+        self.lon = array("d")
+        self.lat = array("d")
+        self.start = array("q", [0])
+        # walk, bike, car forward, car backward as bits 0..3
+        self.mode = array("B")
+        self.cls = array("B")
+        self.limit = array("f")
 
     def way(self, w):
         tags = w.tags
@@ -114,48 +126,83 @@ class Roads(osmium.SimpleHandler):
         fwd, bwd = car_direction(tags, cls) if car else (False, False)
         if not (walk or bike or fwd or bwd):
             return
-        refs = [(n.ref, (n.location.lon, n.location.lat)) for n in w.nodes if n.location.valid()]
-        if len(refs) < 2:
+        n = 0
+        for node in w.nodes:
+            if node.location.valid():
+                self.ref.append(node.ref)
+                self.lon.append(node.location.lon)
+                self.lat.append(node.location.lat)
+                n += 1
+        if n < 2:
+            del self.ref[len(self.ref) - n :]
+            del self.lon[len(self.lon) - n :]
+            del self.lat[len(self.lat) - n :]
             return
-        for ref, _ in refs:
-            self.uses[ref] = self.uses.get(ref, 0) + 1
-        self.ways.append((refs, (walk, bike, fwd, bwd, cls, speed_kmh(tags))))
+        self.start.append(len(self.ref))
+        self.mode.append(walk | bike << 1 | fwd << 2 | bwd << 3)
+        self.cls.append(CLASS_CODE[cls])
+        limit = speed_kmh(tags)
+        self.limit.append(math.nan if limit is None else limit)
 
-    def finish(self):
-        """Cut the ways at junctions, simplify each piece and record its edges."""
-        e = self.edges
-        for refs, (walk, bike, fwd, bwd, cls, limit) in self.ways:
-            cuts = [0] + [i for i in range(1, len(refs) - 1) if self.uses[refs[i][0]] > 1] + [len(refs) - 1]
-            for lo, hi in zip(cuts, cuts[1:]):
-                points = [p for _, p in refs]
-                kept: set[int] = {lo, hi}
-                keep(points, lo, hi, kept)
-                idx = sorted(kept)
-                for a, b in zip(idx, idx[1:]):
-                    for i in (a, b):
-                        self.nodes[refs[i][0]] = points[i]
-                    e["from_node"].append(refs[a][0])
-                    e["to_node"].append(refs[b][0])
-                    e["length_m"].append(sum(meters(points[i], points[i + 1]) for i in range(a, b)))
-                    e["walk"].append(walk)
-                    e["bike"].append(bike)
-                    e["car_forward"].append(fwd)
-                    e["car_backward"].append(bwd)
-                    e["class"].append(cls)
-                    e["speed_limit_kmh"].append(limit)
+
+def edges_of(roads: Roads):
+    """Cut the ways at junctions and simplify each piece: the edges, as positions in the refs."""
+    ref = np.frombuffer(roads.ref, dtype=np.int64)
+    lon = np.frombuffer(roads.lon, dtype=np.float64)
+    lat = np.frombuffer(roads.lat, dtype=np.float64)
+    start = np.frombuffer(roads.start, dtype=np.int64)
+    # A node used more than once (by two ways, or twice by one) is a junction
+    _, inverse, counts = np.unique(ref, return_inverse=True, return_counts=True)
+    junction = counts[inverse] > 1
+    del inverse, counts
+    # The length along the ways up to each point (the cosine is taken at the middle of each step)
+    k = np.cos(np.radians((lat[:-1] + lat[1:]) / 2)) * 111_320
+    step = np.hypot(np.diff(lon) * k, np.diff(lat) * 110_574)
+    along = np.r_[0.0, np.cumsum(step)]
+    tails = array("q")
+    heads = array("q")
+    ways = array("q")
+    for w in range(len(start) - 1):
+        lo, hi = int(start[w]), int(start[w + 1]) - 1
+        cuts = [lo, *(lo + 1 + np.flatnonzero(junction[lo + 1 : hi])).tolist(), hi]
+        xs = lon[lo : hi + 1].tolist()
+        ys = lat[lo : hi + 1].tolist()
+        for a, b in zip(cuts, cuts[1:]):
+            kept = [a - lo, b - lo]
+            keep(xs, ys, a - lo, b - lo, kept)
+            kept.sort()
+            for i, j in zip(kept, kept[1:]):
+                tails.append(lo + i)
+                heads.append(lo + j)
+                ways.append(w)
+    tail = np.frombuffer(tails, dtype=np.int64)
+    head = np.frombuffer(heads, dtype=np.int64)
+    way = np.frombuffer(ways, dtype=np.int64)
+    return ref, lon, lat, tail, head, way, along[head] - along[tail]
 
 
 def main(pbf: str, edges_path: str, nodes_path: str) -> None:
     roads = Roads()
-    roads.apply_file(pbf, locations=True)
-    roads.finish()
-    edges = pa.table(roads.edges)
-    ids = list(roads.nodes)
-    nodes = pa.table({
-        "node_id": ids,
-        "longitude": [roads.nodes[i][0] for i in ids],
-        "latitude": [roads.nodes[i][1] for i in ids],
+    with tempfile.NamedTemporaryFile(suffix=".locations") as index:
+        roads.apply_file(pbf, locations=True, idx=f"sparse_file_array,{index.name}")
+    ref, lon, lat, tail, head, way, length = edges_of(roads)
+    mode = np.frombuffer(roads.mode, dtype=np.uint8)[way]
+    cls = np.array(CLASSES)[np.frombuffer(roads.cls, dtype=np.uint8)[way]]
+    limit = np.frombuffer(roads.limit, dtype=np.float32)[way]
+    edges = pa.table({
+        "from_node": ref[tail],
+        "to_node": ref[head],
+        "length_m": length,
+        "walk": (mode & 1).astype(bool),
+        "bike": (mode & 2).astype(bool),
+        "car_forward": (mode & 4).astype(bool),
+        "car_backward": (mode & 8).astype(bool),
+        "class": cls,
+        "speed_limit_kmh": pa.array(limit.astype(np.float64), mask=np.isnan(limit)),
     })
+    used = np.r_[tail, head]
+    ids, first = np.unique(ref[used], return_index=True)
+    nodes = pa.table({"node_id": ids, "longitude": lon[used[first]], "latitude": lat[used[first]]})
     con = duckdb.connect()
     con.register("edges", edges)
     con.register("nodes", nodes)

@@ -1,7 +1,10 @@
-import { PMTiles, type Source, tileIdToZxy, zxyToTileId } from "pmtiles";
+import { PMTiles, ResolvedValueCache, type Source, tileIdToZxy, zxyToTileId } from "pmtiles";
 import { type NodeTile, type ProfileTile, parseNodeTile, parseProfileTile } from "./tiles";
 
 export const ZOOM = 12;
+
+/** Tiles kept per archive. A 30-minute drive reaches about 100 tiles in a city */
+export const CACHED_TILES = 512;
 
 /** Where the tiles of one network and one profile come from */
 export interface Network {
@@ -19,63 +22,99 @@ export function tileAt(lon: number, lat: number): number {
 }
 
 /**
- * Each tile is read once; later calls share the same promise. When the tiles kept pass
- * `maxBytes`, the least recently asked for are let go (a search keeps the tiles it uses itself)
+ * Each tile is read once and later calls share the same promise. The least recently used tiles are
+ * dropped past `size` tiles or past `maxBytes` bytes (as `bytesOf` counts them), and a read that
+ * fails is dropped so that the next call reads again. A search keeps the tiles it uses itself
  */
-const memo = <T>(read: (tile: number) => Promise<[T, number] | undefined>, maxBytes: number) => {
-  const seen = new Map<number, Promise<T | undefined>>();
-  const sizes = new Map<number, number>();
+export const cached = <T>(
+  read: (tile: number) => Promise<T>,
+  size = CACHED_TILES,
+  maxBytes = Infinity,
+  bytesOf: (value: T) => number = () => 0,
+) => {
+  const seen = new Map<number, Promise<T>>();
+  const bytes = new Map<number, number>();
   let total = 0;
-  const evict = () => {
-    for (const [tile] of seen) {
-      if (total <= maxBytes) return;
-      const size = sizes.get(tile);
-      if (size === undefined) continue;
-      seen.delete(tile);
-      sizes.delete(tile);
-      total -= size;
+  const drop = (tile: number) => {
+    seen.delete(tile);
+    total -= bytes.get(tile) ?? 0;
+    bytes.delete(tile);
+  };
+  const evict = (keep: number) => {
+    for (const tile of seen.keys()) {
+      if (seen.size <= size && total <= maxBytes) return;
+      if (tile !== keep) drop(tile);
     }
   };
-  return (tile: number): Promise<T | undefined> => {
-    const hit = seen.get(tile);
-    if (hit) {
-      // Most recently asked for last
+  return (tile: number): Promise<T> => {
+    const known = seen.get(tile);
+    if (known) {
       seen.delete(tile);
-      seen.set(tile, hit);
-      return hit;
+      seen.set(tile, known);
+      return known;
     }
-    const got = read(tile);
-    const value = got.then((r) => r?.[0]);
-    seen.set(tile, value);
-    void got.then((r) => {
-      if (seen.get(tile) !== value || !r) return;
-      sizes.set(tile, r[1]);
-      total += r[1];
-      evict();
-    }, () => undefined);
-    return value;
+    const p = read(tile);
+    seen.set(tile, p);
+    p.then(
+      (value) => {
+        if (seen.get(tile) !== p) return;
+        const b = bytesOf(value);
+        bytes.set(tile, b);
+        total += b;
+        evict(tile);
+      },
+      () => seen.get(tile) === p && drop(tile),
+    );
+    evict(tile);
+    return p;
   };
 };
 
-const fromArchive = <T>(archive: PMTiles, parse: (b: ArrayBuffer) => T, maxBytes: number) =>
-  memo(async (tile): Promise<[T, number] | undefined> => {
-    const [z, x, y] = tileIdToZxy(tile);
-    const r = await archive.getZxy(z, x, y);
-    return r ? [parse(r.data), r.data.byteLength] : undefined;
-  }, maxBytes);
-
 export interface NetworkOptions {
-  /** Bytes of tiles kept for later searches, per archive. Unlimited by default */
+  /** Tiles kept per archive. Default CACHED_TILES */
+  size?: number;
+  /** Bytes of tiles kept per archive. Unlimited by default */
   maxBytes?: number;
 }
 
+/** Header and directories are kept only once read, so a failed read is tried again */
+const archive = (source: string | Source) => new PMTiles(source, new ResolvedValueCache());
+
+const fromArchive = <T>(archive: PMTiles, parse: (b: ArrayBuffer) => T, { size, maxBytes }: NetworkOptions) => {
+  const read = cached(
+    async (tile): Promise<[T, number] | undefined> => {
+      const [z, x, y] = tileIdToZxy(tile);
+      const r = await archive.getZxy(z, x, y);
+      return r ? [parse(r.data), r.data.byteLength] : undefined;
+    },
+    size,
+    maxBytes,
+    (r) => r?.[1] ?? 0,
+  );
+  return async (tile: number): Promise<T | undefined> => (await read(tile))?.[0];
+};
+
 /**
- * A network read from PMTiles archives. `source` turns an archive name (`nodes`, `walk`...)
- * into a URL or a pmtiles Source
+ * The networks of every profile of PMTiles archives, sharing the node tiles. `source` turns an
+ * archive name (`nodes`, `walk`...) into a URL or a pmtiles Source. Each profile is opened once
  */
-export function pmtilesNetwork(source: (name: string) => string | Source, profile: string, { maxBytes = Infinity }: NetworkOptions = {}): Network {
-  return {
-    nodes: fromArchive(new PMTiles(source("nodes")), parseNodeTile, maxBytes),
-    profile: fromArchive(new PMTiles(source(profile)), parseProfileTile, maxBytes),
+export function pmtilesNetworks(
+  source: (name: string) => string | Source,
+  options: NetworkOptions = {},
+): (profile: string) => Network {
+  const nodes = fromArchive(archive(source("nodes")), parseNodeTile, options);
+  const profiles = new Map<string, Network["profile"]>();
+  return (profile) => {
+    const known = profiles.get(profile);
+    const read = known ?? fromArchive(archive(source(profile)), parseProfileTile, options);
+    if (!known) profiles.set(profile, read);
+    return { nodes, profile: read };
   };
 }
+
+/** The network of one profile of PMTiles archives (see pmtilesNetworks) */
+export const pmtilesNetwork = (
+  source: (name: string) => string | Source,
+  profile: string,
+  options?: NetworkOptions,
+): Network => pmtilesNetworks(source, options)(profile);
