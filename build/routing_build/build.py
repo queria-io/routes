@@ -16,11 +16,13 @@ from pmtiles.writer import Writer
 ZOOM = 12
 MAX_TIME = 65535  # tenths of a second
 
-# Speeds of each profile. Walking is fixed; driving uses a speed per road
-# class, capped by the speed limit when it is known.
+# Speeds of each profile. Walking is 80 m a minute on the flat, slowed or sped up by the grade
+# with Tobler's hiking function (walk_flat keeps 80 m a minute for distances); driving uses a
+# speed per road class, capped by the speed limit when it is known.
 WALK_M_PER_MIN = 80
 CAR_KMH = {"motorway": 70, "trunk": 35, "primary": 30, "secondary": 27, "tertiary": 25, "service": 10}
 CAR_KMH_OTHER = 18
+PROFILES = ("walk", "walk_flat", "car")
 
 
 def tile_of(lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
@@ -33,12 +35,20 @@ def tile_of(lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
     return ids[inverse]
 
 
+def tobler(grade: np.ndarray) -> np.ndarray:
+    """Walking speed relative to the flat (Tobler's hiking function, 6 exp(-3.5 |g + 0.05|) km/h)."""
+    return np.exp(-3.5 * (np.abs(grade + 0.05) - 0.05))
+
+
 def read(edges_path: str, nodes_path: str):
     con = duckdb.connect()
-    nodes = con.sql(f"SELECT node_id, longitude, latitude FROM '{nodes_path}'").fetchnumpy()
+    columns = {c for (c,) in con.sql(f"SELECT name FROM parquet_schema('{nodes_path}')").fetchall()}
+    height = "elevation_m" if "elevation_m" in columns else "NULL::DOUBLE"
+    nodes = con.sql(f"SELECT node_id, longitude, latitude, {height} AS elevation_m FROM '{nodes_path}'").fetchnumpy()
     speed = " ".join(f"WHEN '{k}' THEN {v}" for k, v in CAR_KMH.items())
     edges = con.sql(f"""
-        SELECT from_node, to_node, length_m, walk, car_forward, car_backward,
+        SELECT from_node, to_node, length_m, piece_from_node, piece_to_node, piece_length_m,
+          walk, car_forward, car_backward, bridge, tunnel,
           COALESCE(class <> 'motorway', TRUE) AS car_startable,
           LEAST(COALESCE(NULLIF(speed_limit_kmh, 0), 1000),
                 CASE class {speed} ELSE {CAR_KMH_OTHER} END) AS car_kmh
@@ -67,23 +77,42 @@ def rows_of(node_id: np.ndarray, ids) -> np.ndarray:
     return by_id[np.searchsorted(node_id, np.asarray(ids), sorter=by_id)].astype(np.int32)
 
 
-def arcs(edges, profile: str):
+def grades(edges, height: np.ndarray) -> np.ndarray:
+    """Grade of each edge from its from node to its to node. It is the grade of the piece of road
+    between two junctions that the edge is part of (the difference of the heights of the piece's
+    ends over its length along the road): the heights are of 10 m cells, and over a few tens of
+    meters a cell that takes in the slope beside the road would make the grade far off. 0 where a
+    height is unknown or the length is 0, and on bridges and in tunnels (the heights are of the
+    ground, not of the road)."""
+    length = np.asarray(edges["piece_length_m"], dtype=np.float64)
+    rise = height[edges["_piece_to"]] - height[edges["_piece_from"]]
+    ground = ~(np.asarray(edges["bridge"]) | np.asarray(edges["tunnel"]))
+    ok = np.isfinite(rise) & (length > 0) & ground
+    return np.where(ok, rise / np.where(ok, length, 1), 0.0)
+
+
+def arcs(edges, profile: str, height: np.ndarray):
     """(tail, head, time, startable) for the arcs a profile can travel, as node row numbers."""
     length = np.asarray(edges["length_m"], dtype=np.float64)
     if profile == "car":
         fwd, bwd = np.asarray(edges["car_forward"]), np.asarray(edges["car_backward"])
-        seconds = length * 3.6 / np.asarray(edges["car_kmh"], dtype=np.float64)
+        there = back = length * 3.6 / np.asarray(edges["car_kmh"], dtype=np.float64)
         start = np.asarray(edges["car_startable"])
     else:
-        ok = np.asarray(edges[profile])
-        fwd = bwd = ok
-        seconds = length * 60 / WALK_M_PER_MIN
+        fwd = bwd = np.asarray(edges["walk"])
+        there = back = length * 60 / WALK_M_PER_MIN
+        if profile == "walk":
+            g = grades(edges, height)
+            there, back = there / tobler(g), back / tobler(-g)
         start = np.ones(len(length), dtype=bool)
-    time = np.minimum(np.round(seconds * 10), MAX_TIME).astype(np.uint16)
+
+    def tenths(seconds):
+        return np.minimum(np.round(seconds * 10), MAX_TIME).astype(np.uint16)
+
     a, b = edges["_from"], edges["_to"]
     tail = np.r_[a[fwd], b[bwd]]
     head = np.r_[b[fwd], a[bwd]]
-    return tail, head, np.r_[time[fwd], time[bwd]], np.r_[start[fwd], start[bwd]]
+    return tail, head, np.r_[tenths(there)[fwd], tenths(back)[bwd]], np.r_[start[fwd], start[bwd]]
 
 
 def section(n, tail_local, head_ref, time, start):
@@ -175,6 +204,8 @@ def main(edges_path: str, nodes_path: str, out_dir: str) -> None:
     tile, local, order, starts = number_nodes(nodes)
     edges["_from"] = rows_of(nodes["node_id"], edges["from_node"])
     edges["_to"] = rows_of(nodes["node_id"], edges["to_node"])
+    edges["_piece_from"] = rows_of(nodes["node_id"], edges["piece_from_node"])
+    edges["_piece_to"] = rows_of(nodes["node_id"], edges["piece_to_node"])
     ids, n = np.unique(tile, return_counts=True)
     counts = dict(zip(ids.tolist(), n.tolist()))
     lon, lat = nodes["longitude"], nodes["latitude"]
@@ -190,8 +221,9 @@ def main(edges_path: str, nodes_path: str, out_dir: str) -> None:
             np.round(lat[rows] * 1e7).astype("<i4").tobytes(),
         ])
     write(out / "nodes.pmtiles", node_tiles, bounds)
-    for profile in ("walk", "car"):
-        tiles = profile_tiles(profile, tile, local, counts, *arcs(edges, profile), symmetric=profile != "car")
+    height = np.asarray(nodes["elevation_m"], dtype=np.float64)
+    for profile in PROFILES:
+        tiles = profile_tiles(profile, tile, local, counts, *arcs(edges, profile, height), symmetric=profile == "walk_flat")
         write(out / f"{profile}.pmtiles", tiles, bounds)
     for p in sorted(out.glob("*.pmtiles")):
         print(p.name, p.stat().st_size)

@@ -36,7 +36,7 @@ export type Env = {
 const API_VERSION = "0.1.0";
 const RATE_LIMIT =
   "無料のキーは 1 分に 300 回・1 日 5 万回、Pro のキーは 1 分に 3,000 回、キーなしは IP アドレスごとに 1 分に 10 回・1 日 100 回まで";
-const ATTRIBUTION = ["© OpenStreetMap contributors"];
+const ATTRIBUTION = ["© OpenStreetMap contributors", "出典: 国土地理院 (標高タイル)"];
 const CENSUS_ATTRIBUTION = [
   "出典: 政府統計の総合窓口 (e-Stat)、総務省統計局「令和2年国勢調査」250m メッシュ統計",
 ];
@@ -71,8 +71,18 @@ export const MATRIX_LIMITS = {
  */
 const MATRIX_TILE_BYTES = 24e6;
 
-/** 不動産の表示に関する公正競争規約の徒歩の速さ (道路距離 80m を 1 分)。経路タイルの徒歩も同じ速さ */
-const WALK_M_PER_MIN = 80;
+/** 経路タイルの徒歩の分速 (m)。walk_speed を変えると、経路タイルの時間をこの比で伸び縮みさせる */
+const TILE_WALK_SPEED = 80;
+/** walk_speed に渡せる分速 (m) の範囲 */
+const WALK_SPEED = { min: 40, max: 120 } as const;
+
+/** 読む経路タイル。徒歩で坂を入れないときは walk_flat */
+const profileOf = (mode: keyof typeof MODES, slope: boolean) =>
+  mode === "walk" && !slope ? "walk_flat" : mode;
+
+/** 経路タイルの上での分数 ÷ 求める分数。分速 40m なら経路タイルの 80m の 1 分が 2 分になるので 0.5 */
+const scaleOf = (mode: keyof typeof MODES, walkSpeed: number) =>
+  mode === "walk" ? walkSpeed / TILE_WALK_SPEED : 1;
 
 /**
  * isolate のメモリ (128MB) のうち計算に使う枠。読む範囲の面積は分数の 2 乗に比例するので、計算のメモリも
@@ -105,14 +115,6 @@ const STATUS: Record<ErrorCode, 400 | 401 | 403 | 404 | 405 | 429 | 502> = {
 };
 
 const round = (x: number, digits: number) => Math.round(x * 10 ** digits) / 10 ** digits;
-
-/**
- * 不動産の表示に関する公正競争規約の徒歩所要時間。道路距離 80m を 1 分とし、1 分未満は切り上げる。
- * 道路距離は徒歩の時間 (分速 80m) から戻し、m に丸めてから割る。経路タイルの時間は区間ごとに 0.1 秒 (徒歩で約 13cm) 単位なので、
- * 区間が多い道のりでは数十 cm ずれる。そのずれで割り切れる距離を 1 分多くしない
- */
-export const listingMinutes = (minutes: number | null): number | null =>
-  minutes === null ? null : Math.ceil(Math.round(minutes * WALK_M_PER_MIN) / WALK_M_PER_MIN);
 
 const fail = (c: Context, code: ErrorCode, message: string) =>
   c.json({ error: { code, message } }, STATUS[code], { "Cache-Control": "no-store" });
@@ -213,12 +215,14 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         })
         .openapi({
           description:
-            "到達圏。道の所要時間を spacing_m 間隔の格子に置き、道から 60m までは徒歩 (分速 80m) で広げて、時間内の範囲の輪郭を引いた形。外周は反時計回り、穴は時計回り (RFC 7946)。道が無く届かないときは空の MultiPolygon",
+            "到達圏。道の所要時間を spacing_m 間隔の格子に置き、道から 60m までは徒歩 (徒歩は walk_speed、車は分速 80m) で広げて、時間内の範囲の輪郭を引いた形。外周は反時計回り、穴は時計回り (RFC 7946)。道が無く届かないときは空の MultiPolygon",
         }),
       properties: z.object({
         mode: z.enum(["walk", "car"]),
         minutes: z.number(),
         direction: z.enum(["in", "out"]),
+        slope: z.boolean().optional().openapi({ description: "徒歩だけ。坂を入れたか" }),
+        walk_speed: z.number().optional().openapi({ description: "徒歩だけ。平らな道の分速 (m)" }),
         stats: z
           .object({
             census: z
@@ -291,7 +295,8 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     description: [
       "地点から道のりで何分で行けるか (来られるか) の範囲を返す。地点は最も近い道に寄せ、その道の途中から数える。",
       `分数の上限は徒歩が ${MODES.walk.maxMinutes} 分、車が ${MODES.car.maxMinutes} 分。`,
-      "速さは徒歩が分速 80m、車は道路の種類ごとの控えめな走行速度。信号待ち・坂・混雑の時間帯は見ない。",
+      "速さは徒歩が平らな道で分速 80m (walk_speed で変えられる。坂の上りと急な下りは Tobler のハイキング関数で遅くし、slope=false で坂を入れない)、車は道路の種類ごとの控えめな走行速度。信号待ち・混雑の時間帯は見ない。",
+      `徒歩の分数の上限は分速 80m のときの値で、分速を変えると上限も変わる (分速 ${TILE_WALK_SPEED}m で ${MODES.walk.maxMinutes} 分、${TILE_WALK_SPEED * MODES.walk.maxMinutes}m 分まで)。`,
     ].join(""),
     request: {
       query: z.object({
@@ -301,8 +306,19 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         mode: z.enum(["walk", "car"]).default("walk"),
         direction: z.enum(["in", "out"]).default("in").openapi({
           description:
-            "in: その地点に minutes 分以内で着ける範囲 (商圏)。out: その地点から minutes 分以内で行ける範囲。車の一方通行で違いが出る",
+            "in: その地点に minutes 分以内で着ける範囲 (商圏)。out: その地点から minutes 分以内で行ける範囲。車の一方通行と徒歩の坂で違いが出る",
         }),
+        slope: z
+          .enum(["true", "false"])
+          .default("true")
+          .transform((v) => v === "true")
+          .openapi({ type: "boolean", description: "徒歩だけ。false なら坂を入れない" }),
+        walk_speed: z.coerce
+          .number()
+          .min(WALK_SPEED.min)
+          .max(WALK_SPEED.max)
+          .default(TILE_WALK_SPEED)
+          .openapi({ description: "徒歩だけ。平らな道の分速 (m)" }),
         stats: z
           .string()
           .optional()
@@ -372,10 +388,12 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   };
 
   app.openapi(isochroneRoute, async (c) => {
-    const { lng, lat, minutes, mode, direction, stats } = c.req.valid("query");
+    const { lng, lat, minutes, mode, direction, stats, slope, walk_speed } = c.req.valid("query");
     const { maxMinutes, spacing } = MODES[mode];
-    if (minutes > maxMinutes) {
-      const message = `minutes: ${mode} は ${maxMinutes} 分までです`;
+    // 経路タイルの上での分数。上限もこれで見る
+    const tileMinutes = minutes * scaleOf(mode, walk_speed);
+    if (tileMinutes > maxMinutes) {
+      const message = `minutes: ${mode} は ${Math.floor((maxMinutes / scaleOf(mode, walk_speed)) * 10) / 10} 分までです`;
       return c.json({ error: { code: "invalid_request", message } }, 400, {
         "Cache-Control": "no-store",
       });
@@ -384,8 +402,13 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       throw new Unavailable("経路タイルを読めません", { cause: e });
     });
     const compute = () =>
-      isochrone(loaded.network(mode), { center: { lng, lat }, minutes, spacing, direction });
-    const geometry = await budget(memoryOf(mode, minutes), compute, waitUntilOf(c));
+      isochrone(loaded.network(profileOf(mode, slope)), {
+        center: { lng, lat },
+        minutes: tileMinutes,
+        spacing,
+        direction,
+      });
+    const geometry = await budget(memoryOf(mode, tileMinutes), compute, waitUntilOf(c));
     const found = stats.length ? await statsIn(c.env, geometry, stats, waitUntilOf(c)) : undefined;
     return c.json(
       {
@@ -395,6 +418,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
           mode,
           minutes,
           direction,
+          ...(mode === "walk" && { slope, walk_speed }),
           spacing_m: spacing,
           ...(found && { stats: found }),
         },
@@ -436,6 +460,13 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         .openapi({
           description: `これより遠い組は null にする。小さくすると速く返る。既定と上限は到達圏と同じ (徒歩 ${MODES.walk.maxMinutes} 分、車 ${MODES.car.maxMinutes} 分)`,
         }),
+      slope: z.boolean().default(true).openapi({ description: "徒歩だけ。false なら坂を入れない" }),
+      walk_speed: z
+        .number()
+        .min(WALK_SPEED.min)
+        .max(WALK_SPEED.max)
+        .default(TILE_WALK_SPEED)
+        .openapi({ description: "徒歩だけ。平らな道の分速 (m)" }),
     })
     .openapi("MatrixRequest");
 
@@ -443,13 +474,11 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     .object({
       mode: z.enum(["walk", "car"]),
       max_minutes: z.number(),
+      slope: z.boolean().optional().openapi({ description: "徒歩だけ。坂を入れたか" }),
+      walk_speed: z.number().optional().openapi({ description: "徒歩だけ。平らな道の分速 (m)" }),
       minutes: z.array(z.array(z.number().nullable())).openapi({
         description:
           "minutes[i][j] は sources[i] から targets[j] までの所要時間 (分、小数 1 桁)。max_minutes までに着かない組と、道に寄せられない地点は null",
-      }),
-      listing_minutes: z.array(z.array(z.number().int().nullable())).optional().openapi({
-        description:
-          "徒歩だけ。不動産の表示に関する公正競争規約の徒歩所要時間 (道路距離 80m を 1 分とし、1 分未満は切り上げ)。道路距離は経路タイルの徒歩の時間 (分速 80m) から求める",
       }),
       sources: z.array(Snapped),
       targets: z.array(Snapped),
@@ -464,6 +493,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     description: [
       "出発地から目的地への道のりの所要時間を、すべての組についてまとめて返す (物件から最寄り駅まで徒歩何分、店舗から競合店まで車で何分など)。",
       "地点は到達圏と同じく最も近い道に寄せ、その道の途中から数える。速さも到達圏と同じ。",
+      "例: 不動産の広告の徒歩所要時間 (道路距離 80m を 1 分とし、1 分未満は切り上げ) は、slope: false (walk_speed は既定の 80) で求めた minutes を切り上げる。minutes は小数 1 桁に丸めた値なので、境目の数 m の差は区別できない。",
       `地点数の上限は、出発地と目的地の少ない側の地点数 × max_minutes が徒歩 ${MATRIX_LIMITS.walk.budget}、車 ${MATRIX_LIMITS.car.budget} まで (車 30 分なら少ない側 ${MATRIX_LIMITS.car.budget / 30} 地点、車 10 分なら ${MATRIX_LIMITS.car.budget / 10} 地点)。多い側は ${MATRIX_LIMITS.walk.points} 地点まで。`,
       "回数の上限は 1 回の呼び出しで 1 回と数える。",
     ].join(""),
@@ -481,8 +511,9 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   });
 
   app.openapi(matrixRoute, async (c) => {
-    const { sources, targets, mode, max_minutes } = c.req.valid("json");
-    const { maxMinutes } = MODES[mode];
+    const { sources, targets, mode, max_minutes, slope, walk_speed } = c.req.valid("json");
+    const scale = scaleOf(mode, walk_speed);
+    const maxMinutes = Math.floor((MODES[mode].maxMinutes / scale) * 10) / 10;
     const limit = MATRIX_LIMITS[mode];
     const bad = (message: string) =>
       c.json({ error: { code: "invalid_request", message } }, 400, { "Cache-Control": "no-store" });
@@ -490,9 +521,9 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       return bad(`max_minutes: ${mode} は ${maxMinutes} 分までです`);
     const max = max_minutes ?? maxMinutes;
     const fewer = Math.min(sources.length, targets.length);
-    if (fewer * max > limit.budget)
+    if (fewer * max * scale > limit.budget)
       return bad(
-        `sources・targets: ${mode} は少ない側の地点数 × max_minutes を ${limit.budget} までにしてください (いまは ${fewer} × ${max})`,
+        `sources・targets: ${mode} は少ない側の地点数 × max_minutes を ${Math.floor(limit.budget / scale)} までにしてください (いまは ${fewer} × ${max})`,
       );
     if (Math.max(sources.length, targets.length) > limit.points)
       return bad(`sources・targets: ${limit.points} 地点までにしてください`);
@@ -503,10 +534,10 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     const m = await budget(
       BUDGET_MB,
       () =>
-        matrix(loaded.network(mode, { maxBytes: MATRIX_TILE_BYTES }), {
+        matrix(loaded.network(profileOf(mode, slope), { maxBytes: MATRIX_TILE_BYTES }), {
           sources,
           targets,
-          maxMinutes: max,
+          maxMinutes: max * scale,
         }),
       waitUntilOf(c),
     );
@@ -516,10 +547,8 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       {
         mode,
         max_minutes: max,
-        minutes: m.minutes.map((row) => row.map((t) => (t === null ? null : round(t, 1)))),
-        ...(mode === "walk" && {
-          listing_minutes: m.minutes.map((row) => row.map(listingMinutes)),
-        }),
+        ...(mode === "walk" && { slope, walk_speed }),
+        minutes: m.minutes.map((row) => row.map((t) => (t === null ? null : round(t / scale, 1)))),
         sources: m.sources.map(snapped),
         targets: m.targets.map(snapped),
         source: { dataset: c.env.DATASET, version: loaded.version, attribution: ATTRIBUTION },

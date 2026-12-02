@@ -4,7 +4,7 @@ version = "0.0.0"
 description = "Build routing tiles from a road network"
 license = "MIT"
 requires-python = ">=3.10"
-dependencies = ["duckdb", "numpy", "osmium", "pmtiles", "pyarrow"]
+dependencies = ["duckdb", "numpy", "osmium", "pillow", "pmtiles", "pyarrow"]
 
 [build-system]
 requires = ["hatchling"]

@@ -3,19 +3,22 @@ title: 経路タイル
 description: |-
   日本の道路網を Web メルカトルのズーム 12 のタイルに分けた経路タイル（PMTiles）の一覧です。1 行が 1 つのアーカイブで、ファイルはこのデータセットのアセットとして保存しています。形式は [routing の仕様](https://github.com/queria-io/routing/blob/main/docs/spec.md)に書いています。
 
-  - `nodes` は節点の座標、`walk`・`car` は移動手段ごとの道のつながりと所要時間です。3 つを合わせて 1 つの道路網になります
+  - `nodes` は節点の座標、`walk`・`walk_flat`・`car` は移動手段ごとの道のつながりと所要時間です。`nodes` と移動手段のアーカイブを合わせて 1 つの道路網になります
   - ファイルは `https://data.queria.io/datasets/queria/routing/assets/<sha256>` から取得できます。npm の `@queria-io/routing` が読んで到達圏を計算します
-  - 所要時間は徒歩が分速 80m、車が道路の種類ごとの速さ（制限速度が分かればそれを上限）で計算しています
+  - 徒歩（`walk`）の所要時間は、平らな道を分速 80m とし、坂の上りと急な下りを Tobler のハイキング関数で遅くしています。坂の勾配は、交差点から交差点までの道の両端の標高（Queria の `elevation` データセット、国土地理院の 10m メッシュ）の差を道のりで割った値です。橋とトンネルは平らとして扱います
+  - `walk_flat` は坂を入れない徒歩（分速 80m）です。時間に 80 を掛けると道路距離（m）になります
+  - 車の所要時間は道路の種類ごとの速さ（制限速度が分かればそれを上限）で計算しています
 primary_key: [name]
 sources:
   - id: osm
+  - id: gsi_dem
 topics:
   - 到達圏
   - PMTiles
 columns:
   - name: name
     title: アーカイブ名
-    description: nodes・walk・car のどれか
+    description: nodes・walk・walk_flat・car のどれか
   - name: sha256
     title: ファイル
     description: PMTiles の SHA-256。ファイルはアセットとして保存している
