@@ -9,7 +9,6 @@ actor = valhalla.Actor(cfg)
 COST = {
     "walk": ("pedestrian", {"walking_speed": 4.8, "walkway_factor": 1, "sidewalk_factor": 1, "alley_factor": 1,
                             "driveway_factor": 1, "step_penalty": 0, "use_ferry": 0, "use_living_streets": 1}),
-    "bike": ("bicycle", {"cycling_speed": 15, "use_roads": 1, "use_hills": 1, "use_ferry": 0, "use_living_streets": 1}),
     "car": ("auto", {"use_ferry": 0}),
 }
 
