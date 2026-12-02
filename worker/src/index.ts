@@ -280,7 +280,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
                     )
                     .openapi({
                       description:
-                        "メッシュの人口・高齢化率・施設の件数の、全国・同じ都道府県・同じ市区町村 (政令指定都市は区) の 250m メッシュの中のパーセンタイル (0〜100、小数 1 桁)。値のあるメッシュのうち、値がこのメッシュより小さいものの割合。人口と高齢化率は国勢調査のメッシュ、施設は人口か施設のあるメッシュと比べる。値の無いメッシュと、比べるメッシュの無いときは null",
+                        "メッシュの人口・高齢化率・施設の件数の、全国・同じ都道府県・同じ市区町村 (政令指定都市は区) の 250m メッシュの中のパーセンタイル (0〜100、小数 1 桁)。このメッシュ以外の値のあるメッシュのうち、値がこのメッシュより小さいものの割合。人口と高齢化率は国勢調査のメッシュ、施設は人口か施設のあるメッシュと比較する。値の無いメッシュと、比較するメッシュの無いときは null",
                     }),
                 }),
               )
@@ -382,7 +382,10 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     const table = await loadStats(env, waitUntil).catch(unavailable);
     const shares = meshShares(area, 250);
     const [rows, points] = await Promise.all([
-      table.rows(shares.map((s) => s.code)),
+      table.rows(
+        shares.map((s) => s.code),
+        asked.includes("meshes"),
+      ),
       asked.includes("facilities") ? table.points(edgeMeshes(shares)) : [],
     ]).catch(unavailable);
     const source = (attribution: string[]) => ({

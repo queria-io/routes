@@ -111,7 +111,8 @@ export type FacilityPoint = {
  */
 export type MeshTable = {
   version: string;
-  rows: (codes: string[]) => Promise<MeshRow[]>;
+  /** withPercentile が true のときだけパーセンタイルの列も読む (meshes を求められたとき) */
+  rows: (codes: string[], withPercentile?: boolean) => Promise<MeshRow[]>;
   points: (codes: string[]) => Promise<FacilityPoint[]>;
 };
 
@@ -272,17 +273,17 @@ export const fromMeshDataset = (dataset: string, options: HttpOptions = {}): Loa
     if (!meshFiles) throw new Unavailable(`${MESH_TABLE} is missing`);
     // 施設の点の表は facilities を求められたときだけ読む。無いバージョンでも census と meshes は返す
     const pointFiles = tableFiles(v, FACILITY_TABLE);
-    const meshColumns = [
-      "mesh_code",
-      ...CENSUS_COLUMNS,
-      ...FACILITY_COLUMNS,
-      ...PERCENTILE_COLUMNS,
-    ];
+    const meshColumns = ["mesh_code", ...CENSUS_COLUMNS, ...FACILITY_COLUMNS];
     const pointColumns = ["mesh_code", "longitude", "latitude", "category"];
     return {
       version: versionName(v, dataset.split("/").at(-1)!),
-      rows: async (codes) =>
-        codes.length ? readRows<MeshRow>(store, meshFiles, codes, meshColumns) : [],
+      rows: async (codes, withPercentile = false) =>
+        codes.length
+          ? readRows<MeshRow>(store, meshFiles, codes, [
+              ...meshColumns,
+              ...(withPercentile ? PERCENTILE_COLUMNS : []),
+            ])
+          : [],
       points: async (codes) => {
         if (!codes.length) return [];
         if (!pointFiles) throw new Unavailable(`${FACILITY_TABLE} is missing`);
