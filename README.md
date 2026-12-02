@@ -82,7 +82,7 @@ curl -X POST "https://routing.queria.io/v1/matrix?key=qa_..." -H "Content-Type: 
   -d '{"sources":[{"lng":139.3943,"lat":35.6795}],"targets":[{"lng":139.4007,"lat":35.6716}],"mode":"walk"}'
 ```
 
-応答の `minutes[i][j]` が `sources[i]` から `targets[j]` までの分です。`max_minutes`（既定は到達圏の上限と同じ）までに着かない組は `null` です。徒歩では、不動産の表示に関する公正競争規約の徒歩所要時間（道路距離 80m を 1 分とし、1 分未満は切り上げ）を `listing_minutes` で返します。道路距離は、坂を入れない徒歩の経路タイル（`walk_flat`、分速 80m）の所要時間から求めます。`sources`・`targets` には道に寄せた位置と、渡した地点からの直線距離（`distance_m`、所要時間には入りません）を返します。
+応答の `minutes[i][j]` が `sources[i]` から `targets[j]` までの分です。`max_minutes`（既定は到達圏の上限と同じ）までに着かない組は `null` です。徒歩で `"listing": true` を付けると、不動産の表示に関する公正競争規約の徒歩所要時間（道路距離 80m を 1 分とし、1 分未満は切り上げ）を `listing_minutes` で返します。道路距離は、坂を入れない徒歩の経路タイル（`walk_flat`、分速 80m）でもう 1 回探索して求めるので、付けないときより時間がかかります。`sources`・`targets` には道に寄せた位置と、渡した地点からの直線距離（`distance_m`、所要時間には入りません）を返します。
 
 分数の上限は徒歩が 60 分、車が 30 分です。東京都心（新宿駅）で測った結果は次のとおりです（Node.js、手元のファイルから読んだ値）。
 

@@ -219,7 +219,11 @@ type MatrixBody = {
 
 describe("POST /v1/matrix", () => {
   it("returns minutes between every source and target, and walking minutes for listings", async () => {
-    const res = await post({ sources: [east(0), east(-300)], targets: [east(410), east(-1000)] });
+    const res = await post({
+      sources: [east(0), east(-300)],
+      targets: [east(410), east(-1000)],
+      listing: true,
+    });
     const body = (await res.json()) as MatrixBody;
 
     expect(res.status).toBe(200);
@@ -256,7 +260,7 @@ describe("POST /v1/matrix", () => {
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sources: [east(0)], targets: [east(410)] }),
+        body: JSON.stringify({ sources: [east(0)], targets: [east(410)], listing: true }),
       },
       env,
     );
@@ -289,12 +293,16 @@ describe("POST /v1/matrix", () => {
     expect(body.sources[1]).toBeNull();
   });
 
-  it("gives no listing minutes except on foot", async () => {
-    const body = (await (
-      await post({ sources: [east(0)], targets: [east(200)], mode: "car" })
+  it("gives listing minutes only on foot and when asked", async () => {
+    const car = (await (
+      await post({ sources: [east(0)], targets: [east(200)], mode: "car", listing: true })
+    ).json()) as MatrixBody;
+    const walk = (await (
+      await post({ sources: [east(0)], targets: [east(200)] })
     ).json()) as MatrixBody;
 
-    expect(body.listing_minutes).toBeUndefined();
+    expect(car.listing_minutes).toBeUndefined();
+    expect(walk.listing_minutes).toBeUndefined();
   });
 
   it("checks the key of a POST", async () => {

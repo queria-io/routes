@@ -436,6 +436,10 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         .openapi({
           description: `これより遠い組は null にする。小さくすると速く返る。既定と上限は到達圏と同じ (徒歩 ${MODES.walk.maxMinutes} 分、車 ${MODES.car.maxMinutes} 分)`,
         }),
+      listing: z.boolean().default(false).openapi({
+        description:
+          "徒歩だけ。true なら listing_minutes (不動産の表示に関する公正競争規約の徒歩所要時間) も返す。道路距離でもう 1 回探索するので時間がかかる",
+      }),
     })
     .openapi("MatrixRequest");
 
@@ -449,7 +453,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       }),
       listing_minutes: z.array(z.array(z.number().int().nullable())).optional().openapi({
         description:
-          "徒歩だけ。不動産の表示に関する公正競争規約の徒歩所要時間 (道路距離 80m を 1 分とし、1 分未満は切り上げ)。道路距離は坂を入れない徒歩 (分速 80m) の最短の時間から求めるので、minutes の経路と違う道を通ることがある。max_minutes 分までに道路距離で着かない組は null",
+          "徒歩で listing が true のときだけ。不動産の表示に関する公正競争規約の徒歩所要時間 (道路距離 80m を 1 分とし、1 分未満は切り上げ)。道路距離は坂を入れない徒歩 (分速 80m) の最短の時間から求めるので、minutes の経路と違う道を通ることがある。max_minutes 分までに道路距離で着かない組は null",
       }),
       sources: z.array(Snapped),
       targets: z.array(Snapped),
@@ -481,7 +485,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   });
 
   app.openapi(matrixRoute, async (c) => {
-    const { sources, targets, mode, max_minutes } = c.req.valid("json");
+    const { sources, targets, mode, max_minutes, listing } = c.req.valid("json");
     const { maxMinutes } = MODES[mode];
     const limit = MATRIX_LIMITS[mode];
     const bad = (message: string) =>
@@ -506,12 +510,12 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         targets,
         maxMinutes: max,
       });
-    // 徒歩の listing_minutes は道路距離で決まるので、坂を入れない徒歩 (walk_flat) でもう一度探索する
+    // listing_minutes は道路距離で決まるので、頼まれたときだけ坂を入れない徒歩 (walk_flat) でもう一度探索する
     const { m, flat } = await budget(
       BUDGET_MB,
       async () => ({
         m: await run(mode),
-        flat: mode === "walk" ? await run("walk_flat") : undefined,
+        flat: mode === "walk" && listing ? await run("walk_flat") : undefined,
       }),
       waitUntilOf(c),
     );
