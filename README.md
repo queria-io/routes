@@ -5,6 +5,7 @@
 - `docs/spec.md`: 経路タイルの仕様（PMTiles v3、ズーム 12、節点と移動手段ごとの隣接リスト）
 - `build/`: OpenStreetMap の抽出（`.osm.pbf`）から経路タイルを作る Python のスクリプト
 - `js/`: 経路タイルを読んで到達圏を計算する TypeScript のライブラリ（npm `@queria-io/routing`）
+- `worker/`: 到達圏の API（`routing.queria.io/v1/isochrone`）。Cloudflare Workers で `js/` のライブラリを呼ぶ
 
 ## 使い方
 
@@ -16,6 +17,29 @@ const cells = await isochrone(network, { center: { lng: 139.3943, lat: 35.6795 }
 ```
 
 `cells` は到達圏に入るマス（経度・緯度を `deg` で割って切り捨てた整数の組）の配列です。既定では中心に `minutes` 分以内で着ける範囲（`direction: "in"`）を返し、`direction: "out"` で中心から `minutes` 分以内に行ける範囲を返します。
+
+`cellsToPolygon(cells, deg)` は、マスを合わせた形を GeoJSON の MultiPolygon（外周は反時計回り、穴は時計回り）にします。
+
+## API
+
+`worker/` は同じ計算を HTTP で返します。API キーは [queria.io](https://queria.io/settings/developer-keys) で発行します。
+
+```bash
+curl "https://routing.queria.io/v1/isochrone?lng=139.3943&lat=35.6795&minutes=10&mode=walk&key=qa_..."
+```
+
+応答は GeoJSON の Feature で、`geometry` が到達圏の MultiPolygon、`properties` が条件、`source` が経路タイルのバージョンと出典です。仕様は `/docs` と `/openapi.json` にあります。経路タイルは Queria の `routing` データセットの `main.tiles` が指すアセットを読みます。
+
+分数の上限は徒歩・自転車が 60 分、車が 30 分です。東京都心（新宿駅）で測った結果は次のとおりです（Node.js、手元のファイルから読んだ値）。
+
+| 条件 | マス | 計算時間 | 読んだ量 | 計算中に持つメモリ |
+|---|---|---|---|---|
+| 徒歩 60 分 | 5,628 | 0.5 秒 | 4.7MB | 13MB |
+| 自転車 60 分 | 49,861 | 0.7 秒 | 8.9MB | 26MB |
+| 車 30 分 | 10,117 | 1.0 秒 | 21.4MB | 62MB |
+| 車 45 分 | 24,246 | 1.7 秒 | 35.3MB | 104MB |
+
+車 45 分は Workers の isolate のメモリ（128MB）に収まらないので受けません。車 30 分も 2 つ同時には収まらないので、車の計算は isolate の中で 1 つずつ行います。
 
 ## 計算方法
 
@@ -30,6 +54,12 @@ cd js
 pnpm install
 pnpm test
 pnpm typecheck
+
+cd worker
+pnpm install
+pnpm test
+pnpm typecheck
+pnpm check
 
 cd build
 uv run pytest

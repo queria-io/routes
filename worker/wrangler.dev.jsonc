@@ -1,0 +1,11 @@
+// 手元の開発用の設定 (pnpm dev)。本番は wrangler.jsonc
+// 経路タイルは data.queria.io を公開の URL から HTTP の Range で読む (上限は IP ごとに 1 分 300 回のファイルの読み)
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "queria-routing-dev",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-12-01",
+  "vars": {
+    "DATASET": "queria/routing",
+  },
+}
