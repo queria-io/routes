@@ -107,9 +107,14 @@ describe("GET /v1/isochrone", () => {
 
     expect(res.status).toBe(200);
     expect(stats.census).toBeUndefined();
+<<<<<<< HEAD
     // 中心のメッシュは端なので、件数を按分せず中の点を数える
     expect(stats.facilities.facility_count).toBe(1);
     expect(stats.facilities.food_count).toBe(1);
+=======
+    expect(stats.facilities.facility_count).toBeGreaterThan(0);
+    expect(stats.facilities.facility_count).toBeLessThan(20);
+>>>>>>> df01c68453a6a49bbb902cb5ecaad1028f677541
     expect(stats.facilities.meshes).toBe(1);
     const center = stats.meshes.find((m) => m.mesh_code === centerMesh);
     expect(center?.population).toBe(1000);

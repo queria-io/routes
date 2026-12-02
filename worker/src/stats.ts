@@ -1,7 +1,11 @@
 // 到達圏の中の人口・世帯・施設 (stats)。Queria の area_profile データセットの profile.mesh_250m (国勢調査の 250m メッシュ
 // ごとの人口と世帯、施設の件数) を、到達圏が重なる面積の割合 (@queria-io/routing の meshShares) で按分して合計する。
+<<<<<<< HEAD
 // メッシュの中では人が一様に住んでいると仮定する。施設は按分せず、到達圏の端のメッシュだけ profile.mesh_250m_facility の
 // 点が到達圏に入るかで数える
+=======
+// メッシュの中では人が一様に住んでいると仮定する
+>>>>>>> df01c68453a6a49bbb902cb5ecaad1028f677541
 import {
   cacheApiFooterCache,
   type DataFile,
@@ -78,6 +82,7 @@ type Column = (typeof CENSUS_COLUMNS)[number] | (typeof FACILITY_COLUMNS)[number
 
 export type MeshRow = { mesh_code: string } & Partial<Record<Column, number | bigint | null>>;
 
+<<<<<<< HEAD
 /** 店舗・施設 1 件。category は food・grocery・shopping・medical・education か、どれでもなければ null */
 export type FacilityPoint = {
   mesh_code: string;
@@ -95,6 +100,10 @@ export type MeshTable = {
   rows: (codes: string[]) => Promise<MeshRow[]>;
   points: (codes: string[]) => Promise<FacilityPoint[]>;
 };
+=======
+/** メッシュの表。rows はメッシュコードの行を返す (行の無いメッシュは人口も施設も 0) */
+export type MeshTable = { version: string; rows: (codes: string[]) => Promise<MeshRow[]> };
+>>>>>>> df01c68453a6a49bbb902cb5ecaad1028f677541
 
 export type LoadMeshes = (waitUntil?: (p: Promise<unknown>) => void) => Promise<MeshTable>;
 
@@ -124,6 +133,7 @@ const byCodeOf = (rows: MeshRow[]) => new Map(rows.map((r) => [r.mesh_code, r]))
 export const censusOf = (shares: MeshShare[], rows: MeshRow[]): Sums =>
   sumOf(shares, byCodeOf(rows), CENSUS_COLUMNS, (c) => c.replace(/^census_/, ""));
 
+<<<<<<< HEAD
 /** 点が多角形の中にあるか (偶奇の規則。MultiPolygon の多角形は重ならないので、穴も含めて全部の環で数える) */
 export const insideArea = (area: MultiPolygon, [px, py]: readonly [number, number]): boolean =>
   area.coordinates.flat().reduce(
@@ -164,6 +174,14 @@ export const facilitiesOf = (
   const meshes = shares.filter((s) => byCode.get(s.code)?.facility_count != null).length;
   return { ...Object.fromEntries(FACILITY_COLUMNS.map((c) => [c, count(c)])), meshes };
 };
+=======
+/**
+ * 施設の件数に重なる割合を掛けて合計し、整数に丸める。メッシュの中で施設が一様にあると仮定するので、
+ * 端のメッシュの分は概数になる。meshes は施設の件数の行があるメッシュの数
+ */
+export const facilitiesOf = (shares: MeshShare[], rows: MeshRow[]): Sums =>
+  sumOf(shares, byCodeOf(rows), FACILITY_COLUMNS, (c) => c);
+>>>>>>> df01c68453a6a49bbb902cb5ecaad1028f677541
 
 /** 地図に塗るための、メッシュごとの重なる割合と値 (按分する前の値) */
 export type MeshValue = {
@@ -211,7 +229,11 @@ const readRows = async <T extends { mesh_code: string }>(
       await openParquet(store, file, { cache }),
       "mesh_code",
       { gte: sorted[0], lte: sorted.at(-1)! },
+<<<<<<< HEAD
       columns,
+=======
+      ["mesh_code", ...CENSUS_COLUMNS, ...FACILITY_COLUMNS],
+>>>>>>> df01c68453a6a49bbb902cb5ecaad1028f677541
     );
     return rows.filter((r) => wanted.has(r.mesh_code));
   };
