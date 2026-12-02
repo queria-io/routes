@@ -75,12 +75,17 @@ async function roads(network: Network, r: Reached, start: Start): Promise<(visit
 function timeGrid(forEach: (visit: Visit) => void, limit: number, center: LngLat, spacing: number, offRoad: number): Grid {
   const kx = 111_320 * Math.cos((center.lat * Math.PI) / 180);
   const ky = 110_574;
+  /** The part of the road a → b reached within the limit */
+  const reach = (t: number, wMin: number) => (wMin > 0 ? Math.min(1, (limit - t) / wMin) : 1);
+  // The grid spans the reached parts only, not the far ends of the roads cut by the limit
   let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
-  forEach((ax, ay, bx, by) => {
-    minX = Math.min(minX, ax, bx);
-    maxX = Math.max(maxX, ax, bx);
-    minY = Math.min(minY, ay, by);
-    maxY = Math.max(maxY, ay, by);
+  forEach((ax, ay, bx, by, t, wMin) => {
+    const ratio = reach(t, wMin);
+    const [ex, ey] = [ax + (bx - ax) * ratio, ay + (by - ay) * ratio];
+    minX = Math.min(minX, ax, ex);
+    maxX = Math.max(maxX, ax, ex);
+    minY = Math.min(minY, ay, ey);
+    maxY = Math.max(maxY, ay, ey);
   });
   const margin = offRoad + 2 * spacing;
   const x0 = minX - margin / kx;
@@ -93,7 +98,7 @@ function timeGrid(forEach: (visit: Visit) => void, limit: number, center: LngLat
   // Each road point gives its minutes, plus the walk, to the nearest grid point
   forEach((ax, ay, bx, by, t, wMin) => {
     // Only the part of the road reached within the limit
-    const ratio = wMin > 0 ? Math.min(1, (limit - t) / wMin) : 1;
+    const ratio = reach(t, wMin);
     const length = Math.hypot((bx - ax) * kx, (by - ay) * ky) * ratio;
     const steps = Math.max(1, Math.ceil(length / (spacing / 2)));
     for (let i = 0; i <= steps; i++) {

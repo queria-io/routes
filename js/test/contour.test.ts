@@ -56,6 +56,13 @@ describe("contour", () => {
     expect(contour(grid(rows), 1, 2).coordinates).toHaveLength(1);
   });
 
+  it("places the outline when the cap is not above the limit", () => {
+    const { coordinates } = contour(grid([[X, X, X, X], [X, 0.5, 1, X], [X, X, X, X]]), 1, 1);
+
+    expect(coordinates.flat(2).every(([x, y]) => Number.isFinite(x) && Number.isFinite(y))).toBe(true);
+    expect(coordinates[0][0]).toContainEqual([2, 1]);
+  });
+
   it("draws nothing when nothing is inside", () => {
     expect(contour(grid([[X, X], [X, X]]), 1, 2).coordinates).toEqual([]);
   });
@@ -83,5 +90,21 @@ describe("polygonCells", () => {
     const area = { type: "MultiPolygon" as const, coordinates: [[square(0, 0, 1.4, 1)]] };
 
     expect(polygonCells(area, 1)).toEqual([[0, 0]]);
+  });
+
+  it("keeps a row whose center line passes through a corner", () => {
+    // 35.87125 / 0.0025 - 0.5 rounds to just above 14348, the row whose center line is at 35.87125
+    const ring: [number, number][] = [
+      [140.34125, 35.88125],
+      [140.33375, 35.88875],
+      [140.32125, 35.89375],
+      [140.31875, 35.88125],
+      [140.32125, 35.86875],
+      [140.335, 35.87125],
+      [140.34125, 35.88125],
+    ];
+    const cells = polygonCells({ type: "MultiPolygon", coordinates: [[ring]] }, 0.0025);
+
+    expect(cells.filter(([, cy]) => cy === 14348)).toHaveLength(6);
   });
 });

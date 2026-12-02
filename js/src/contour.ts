@@ -38,7 +38,9 @@ const inside = ([px, py]: readonly [number, number], ring: Ring) =>
  */
 export function contour(grid: Grid, limit: number, cap: number): MultiPolygon {
   const { x0, y0, dx, dy, w, h, values } = grid;
-  const value = (i: number, j: number) => Math.min(values[j * w + i], cap);
+  // A cap at or below the limit would put the outside points on the limit itself
+  const top = cap > limit ? cap : limit + 1;
+  const value = (i: number, j: number) => Math.min(values[j * w + i], top);
   const isIn = new Uint8Array(values.length);
   for (let k = 0; k < values.length; k++) isIn[k] = values[k] <= limit ? 1 : 0;
   // Edges: 2 k for the edge from point k to its right, 2 k + 1 for the edge from point k up
@@ -162,21 +164,26 @@ export function polygonCells(area: MultiPolygon, deg: number): [number, number][
   );
   const rows = new Map<number, number[]>();
   for (const [[ax, ay], [bx, by]] of edges) {
-    // Rows whose center line y = (cy + 0.5) deg the edge crosses, counting its lower end only
+    // Rows whose center line y = (cy + 0.5) deg the edge crosses, counting its lower end only. The
+    // first row is found with the same product as the test, since lo / deg can round past it
     const [lo, hi] = ay < by ? [ay, by] : [by, ay];
-    for (let cy = Math.ceil(lo / deg - 0.5) + 0; (cy + 0.5) * deg < hi; cy++) {
+    for (let cy = Math.floor(lo / deg - 0.5); (cy + 0.5) * deg < hi; cy++) {
       const y = (cy + 0.5) * deg;
       if (y < lo) continue;
       const x = ax + ((y - ay) * (bx - ax)) / (by - ay);
-      rows.set(cy, [...(rows.get(cy) ?? []), x]);
+      const xs = rows.get(cy);
+      if (xs) xs.push(x);
+      else rows.set(cy, [x]);
     }
   }
   const cells: [number, number][] = [];
-  // `+ 0` turns -0 from Math.ceil into 0
   for (let cy = y0; cy <= y1; cy++) {
     const xs = (rows.get(cy) ?? []).sort((a, b) => a - b);
     for (let i = 0; i + 1 < xs.length; i += 2) {
-      for (let cx = Math.ceil(xs[i] / deg - 0.5) + 0; (cx + 0.5) * deg < xs[i + 1]; cx++) cells.push([cx, cy]);
+      // `+ 0` turns -0 from Math.floor into 0
+      for (let cx = Math.floor(xs[i] / deg - 0.5) + 0; (cx + 0.5) * deg < xs[i + 1]; cx++) {
+        if ((cx + 0.5) * deg >= xs[i]) cells.push([cx, cy]);
+      }
     }
   }
   return cells;
