@@ -53,8 +53,9 @@ export async function search(
     if (m) m[localOf(key)] = t;
     else {
       pending.set(key, t);
-      // Start reading the tile now, so that it is there when the node is settled
-      void network.profile(tileOf(key));
+      // Start reading the tile now, so that it is there when the node is settled. A failed read
+      // is reported when the node is settled and the tile is read again
+      network.profile(tileOf(key)).catch(() => undefined);
     }
     heap.push(t, key);
   };

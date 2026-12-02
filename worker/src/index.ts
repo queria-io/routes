@@ -6,6 +6,7 @@ import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import { cellsToPolygon, isochrone, matrix } from "@queria-io/routing";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
+import { HTTPException } from "hono/http-exception";
 
 import { memoryBudget } from "./budget";
 import { checkKey, type KeyService } from "./keys";
@@ -89,12 +90,11 @@ const round = (x: number, digits: number) => Math.round(x * 10 ** digits) / 10 *
 
 /**
  * 不動産の表示に関する公正競争規約の徒歩所要時間。道路距離 80m を 1 分とし、1 分未満は切り上げる。
- * 道路距離は徒歩の時間 (分速 80m) から戻し、cm に丸めてから割る (割り切れる距離を浮動小数の誤差で 1 分多くしない)
+ * 道路距離は徒歩の時間 (分速 80m) から戻し、m に丸めてから割る。経路タイルの時間は区間ごとに 0.1 秒 (徒歩で約 13cm) 単位なので、
+ * 区間が多い道のりでは数十 cm ずれる。そのずれで割り切れる距離を 1 分多くしない
  */
 export const listingMinutes = (minutes: number | null): number | null =>
-  minutes === null
-    ? null
-    : Math.ceil(Math.round(minutes * WALK_M_PER_MIN * 100) / 100 / WALK_M_PER_MIN);
+  minutes === null ? null : Math.ceil(Math.round(minutes * WALK_M_PER_MIN) / WALK_M_PER_MIN);
 
 const fail = (c: Context, code: ErrorCode, message: string) =>
   c.json({ error: { code, message } }, STATUS[code], { "Cache-Control": "no-store" });
@@ -133,6 +133,9 @@ export const makeApp = (load: Load) => {
   });
 
   app.onError((err, c) => {
+    // 本文を JSON として読めないとき、検査の前に hono が 400 の HTTPException を投げる
+    if (err instanceof HTTPException && err.status === 400)
+      return fail(c, "invalid_request", "リクエストの本文を JSON として読めません");
     console.error(err);
     if (err instanceof Unavailable || err.cause instanceof Unavailable)
       return fail(c, "internal", "経路タイルを読めません");
@@ -142,10 +145,13 @@ export const makeApp = (load: Load) => {
   app.use("*", cors({ origin: "*", allowMethods: ["GET", "POST"] }));
 
   // API キーと Origin を照合し、回数の上限を数える (src/keys.ts)。経路タイルを読む前に断る。
-  // 道ごとの受けるメソッド (所要時間は POST、ほかは GET) 以外は 405 で返すので、照合せず回数にも数えない
+  // 道ごとの受けるメソッド (所要時間は POST、到達圏は GET) 以外は 405、無い道は 404 で返すので、照合せず回数にも数えない
+  const ACCEPTED: Record<string, string[] | undefined> = {
+    "/v1/isochrone": ["GET", "HEAD"],
+    "/v1/matrix": ["POST"],
+  };
   app.use("/v1/*", async (c, next) => {
-    const accepted = c.req.path === "/v1/matrix" ? ["POST"] : ["GET", "HEAD"];
-    if (!accepted.includes(c.req.method)) return next();
+    if (!ACCEPTED[c.req.path]?.includes(c.req.method)) return next();
     const checked = await checkKey(c.env.KEYS, "routing", c.req.raw);
     if (!checked.ok) return fail(c, checked.code, checked.message);
     return next();
@@ -258,7 +264,8 @@ export const makeApp = (load: Load) => {
         source: { dataset: c.env.DATASET, version: loaded.version, attribution: ATTRIBUTION },
       },
       200,
-      { "Content-Type": "application/geo+json", "Cache-Control": "public, max-age=3600" },
+      // URL にキーが入るので、共有のキャッシュには置かせない (停止したキーの答えを返させない)
+      { "Content-Type": "application/geo+json", "Cache-Control": "private, max-age=3600" },
     );
   });
 
