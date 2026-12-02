@@ -3,6 +3,7 @@
 道路網を地図タイルに分けた経路タイルと、それを読んで到達圏を計算するライブラリです。到達圏の計算はブラウザでも Cloudflare Workers などのサーバーレス環境でも同じコードで動きます。探索が届いたタイルだけを読むので、広い道路網を全部読み込まずに計算できます。
 
 - `docs/spec.md`: 経路タイルの仕様（PMTiles v3、ズーム 12、節点と移動手段ごとの隣接リスト）
+- `docs/accuracy.md`: 到達圏の形と所要時間を Valhalla と、`stats=census` の人口を町丁目の按分と比較した結果
 - `build/`: OpenStreetMap の抽出（`.osm.pbf`）から経路タイルを作る Python のスクリプト
 - `js/`: 経路タイルを読んで到達圏を計算する TypeScript のライブラリ（npm `@queria-io/routing`）
 - `worker/`: 到達圏と所要時間の API（`routing.queria.io/v1/isochrone`・`/v1/matrix`）。Cloudflare Workers で `js/` のライブラリを呼ぶ
