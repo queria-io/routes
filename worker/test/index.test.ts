@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { memoryNetwork, twoWay } from "../../js/test/fixture";
-import { type Load, makeApp } from "../src/index";
+import { listingMinutes, type Load, makeApp } from "../src/index";
 
 /** 東西に 100m おきの 40 個の節点を結ぶ道。徒歩で 1 区間 75 秒 (分速 80m) */
 const ORIGIN = { lng: 139.4385, lat: 35.7108 };
@@ -118,5 +118,106 @@ describe("GET /v1/isochrone", () => {
 
     expect(res.status).toBe(401);
     expect(read).toBe(false);
+  });
+});
+
+const post = (body: unknown, e: Record<string, unknown> = env) =>
+  app.request(
+    "/v1/matrix",
+    { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } },
+    e,
+  );
+/** ORIGIN から東に m メートルの地点 */
+const east = (m: number) => ({
+  lng: ORIGIN.lng + m / (111_320 * Math.cos((ORIGIN.lat * Math.PI) / 180)),
+  lat: ORIGIN.lat,
+});
+
+type MatrixBody = {
+  minutes: (number | null)[][];
+  listing_minutes?: (number | null)[][];
+  sources: ({ lng: number; lat: number; distance_m: number } | null)[];
+  targets: unknown[];
+  max_minutes: number;
+  source: unknown;
+  error: { code: string; message: string };
+};
+
+describe("POST /v1/matrix", () => {
+  it("returns minutes between every source and target, and walking minutes for listings", async () => {
+    const res = await post({ sources: [east(0), east(-300)], targets: [east(410), east(-1000)] });
+    const body = (await res.json()) as MatrixBody;
+
+    expect(res.status).toBe(200);
+    // 410m は 5.125 分。規約の表示は 6 分
+    expect(body.minutes).toEqual([
+      [5.1, 12.5],
+      [8.9, 8.8],
+    ]);
+    expect(body.listing_minutes).toEqual([
+      [6, 13],
+      [9, 9],
+    ]);
+    expect(body.max_minutes).toBe(60);
+    expect(body.sources[0]).toMatchObject({ distance_m: 0 });
+    expect(body.source).toMatchObject({ dataset: "queria/routing" });
+  });
+
+  it("rounds walking minutes for listings up, but not a float error", () => {
+    expect([
+      listingMinutes(5 + 1e-9),
+      listingMinutes(5.01),
+      listingMinutes(0),
+      listingMinutes(null),
+    ]).toEqual([5, 6, 0, null]);
+  });
+
+  it("leaves pairs beyond max_minutes and points away from roads empty", async () => {
+    const res = await post({
+      sources: [east(0), { lng: 140.5, lat: 36.5 }],
+      targets: [east(1500)],
+      max_minutes: 10,
+    });
+    const body = (await res.json()) as MatrixBody;
+
+    expect(body.minutes).toEqual([[null], [null]]);
+    expect(body.sources[1]).toBeNull();
+  });
+
+  it("gives no listing minutes except on foot", async () => {
+    const body = (await (
+      await post({ sources: [east(0)], targets: [east(200)], mode: "bike" })
+    ).json()) as MatrixBody;
+
+    expect(body.listing_minutes).toBeUndefined();
+  });
+
+  it("checks the key of a POST", async () => {
+    const KEYS = {
+      check: async () => ({
+        ok: false as const,
+        status: 401 as const,
+        code: "invalid_key" as const,
+        message: "無効なキー",
+      }),
+    };
+    const res = await post({ sources: [east(0)], targets: [east(100)] }, { ...env, KEYS });
+
+    expect(res.status).toBe(401);
+  });
+
+  it("refuses too many points, too many minutes and a GET", async () => {
+    const many = Array.from({ length: 11 }, () => east(0));
+
+    // 車は少ない側の地点数 × max_minutes が 300 まで。11 地点なら 27 分までは受ける
+    expect((await post({ sources: many, targets: many, mode: "car" })).status).toBe(400);
+    expect(
+      (await post({ sources: many, targets: many, mode: "car", max_minutes: 27 })).status,
+    ).toBe(200);
+    expect(
+      (await post({ sources: [east(0)], targets: [east(0)], mode: "car", max_minutes: 31 })).status,
+    ).toBe(400);
+    expect((await post({ sources: [], targets: [east(0)] })).status).toBe(400);
+    expect((await app.request("/v1/matrix", {}, env)).status).toBe(405);
   });
 });

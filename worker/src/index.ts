@@ -1,8 +1,9 @@
-// 到達圏 API。地点から徒歩・自転車・車で何分で行けるか (来られるか) の範囲を GeoJSON で返す (README.md)。
+// 到達圏と所要時間の API。地点から徒歩・自転車・車で何分で行けるか (来られるか) の範囲を GeoJSON で返し (/v1/isochrone)、
+// 地点から地点への所要時間をまとめて返す (/v1/matrix) (README.md)。
 // 計算は @queria-io/routing で、ブラウザで計算するときと同じコード。この Worker は入口として、キーの照合と
 // 経路タイルの読み先だけを持つ。応答は Queria の API で共通の形 (snake_case・source・{"error":{"code","message"}})
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
-import { cellsToPolygon, isochrone } from "@queria-io/routing";
+import { cellsToPolygon, isochrone, matrix } from "@queria-io/routing";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
 
@@ -35,6 +36,26 @@ export const MODES = {
 } as const;
 
 /**
+ * 所要時間の地点数の上限。探索は出発地と目的地の少ない側の地点ごとに 1 回で、1 回の手間は分数とともに増えるので、
+ * 「少ない側の地点数 × max_minutes」に上限を置く (budget)。多い側は地点を道に寄せる手間だけなので points で抑える。
+ * 東京都心で 1 回の計算が 10 秒ほどに収まるように決めた (README.md の「負荷」)
+ */
+export const MATRIX_LIMITS = {
+  walk: { budget: 6000, points: 1000 },
+  bike: { budget: 3000, points: 1000 },
+  car: { budget: 300, points: 1000 },
+} as const;
+
+/**
+ * 所要時間で、次の探索のために持っておく経路タイルの量 (節点と移動手段のアーカイブそれぞれ)。車 30 分の探索は
+ * それだけで 60MB ほど持つので、足して isolate の 128MB に収まる量にする
+ */
+const MATRIX_TILE_BYTES = 24e6;
+
+/** 不動産の表示に関する公正競争規約の徒歩の速さ (道路距離 80m を 1 分)。経路タイルの徒歩も同じ速さ */
+const WALK_M_PER_MIN = 80;
+
+/**
  * isolate のメモリ (128MB) のうち計算に使う枠。読む範囲の面積は分数の 2 乗に比例するので、計算のメモリも
  * 上限の分数での値に (分数 / 上限)² を掛けて見積もる。枠に入らない計算は、前の計算が終わるまで待つ
  */
@@ -63,6 +84,17 @@ const STATUS: Record<ErrorCode, 400 | 401 | 403 | 404 | 405 | 429 | 502> = {
   rate_limited: 429,
   internal: 502,
 };
+
+const round = (x: number, digits: number) => Math.round(x * 10 ** digits) / 10 ** digits;
+
+/**
+ * 不動産の表示に関する公正競争規約の徒歩所要時間。道路距離 80m を 1 分とし、1 分未満は切り上げる。
+ * 道路距離は徒歩の時間 (分速 80m) から戻し、cm に丸めてから割る (割り切れる距離を浮動小数の誤差で 1 分多くしない)
+ */
+export const listingMinutes = (minutes: number | null): number | null =>
+  minutes === null
+    ? null
+    : Math.ceil(Math.round(minutes * WALK_M_PER_MIN * 100) / 100 / WALK_M_PER_MIN);
 
 const fail = (c: Context, code: ErrorCode, message: string) =>
   c.json({ error: { code, message } }, STATUS[code], { "Cache-Control": "no-store" });
@@ -107,12 +139,13 @@ export const makeApp = (load: Load) => {
     return fail(c, "internal", "サーバーで問題が起きました");
   });
 
-  app.use("*", cors({ origin: "*", allowMethods: ["GET"] }));
+  app.use("*", cors({ origin: "*", allowMethods: ["GET", "POST"] }));
 
   // API キーと Origin を照合し、回数の上限を数える (src/keys.ts)。経路タイルを読む前に断る。
-  // GET 以外は 405 で返すので、照合せず回数にも数えない
+  // 道ごとの受けるメソッド (所要時間は POST、ほかは GET) 以外は 405 で返すので、照合せず回数にも数えない
   app.use("/v1/*", async (c, next) => {
-    if (c.req.method !== "GET" && c.req.method !== "HEAD") return next();
+    const accepted = c.req.path === "/v1/matrix" ? ["POST"] : ["GET", "HEAD"];
+    if (!accepted.includes(c.req.method)) return next();
     const checked = await checkKey(c.env.KEYS, "routing", c.req.raw);
     if (!checked.ok) return fail(c, checked.code, checked.message);
     return next();
@@ -221,6 +254,126 @@ export const makeApp = (load: Load) => {
     );
   });
 
+  const Point = z
+    .object({
+      lng: z.number().min(122).max(154),
+      lat: z.number().min(20).max(46),
+    })
+    .openapi("Point");
+
+  const Snapped = z
+    .object({
+      lng: z.number(),
+      lat: z.number(),
+      distance_m: z.number().openapi({
+        description: "渡した地点から道に寄せた地点までの直線距離 (m)。所要時間には入らない",
+      }),
+    })
+    .nullable()
+    .openapi("Snapped", { description: "地点を寄せた道の上の位置。近くに道が無いときは null" });
+
+  const MatrixRequest = z
+    .object({
+      sources: z.array(Point).min(1).openapi({ description: "出発地" }),
+      targets: z.array(Point).min(1).openapi({ description: "目的地" }),
+      mode: z.enum(["walk", "bike", "car"]).default("walk"),
+      max_minutes: z
+        .number()
+        .positive()
+        .optional()
+        .openapi({
+          description: `これより遠い組は null にする。小さくすると速く返る。既定と上限は到達圏と同じ (徒歩・自転車 ${MODES.walk.maxMinutes} 分、車 ${MODES.car.maxMinutes} 分)`,
+        }),
+    })
+    .openapi("MatrixRequest");
+
+  const Matrix = z
+    .object({
+      mode: z.enum(["walk", "bike", "car"]),
+      max_minutes: z.number(),
+      minutes: z.array(z.array(z.number().nullable())).openapi({
+        description:
+          "minutes[i][j] は sources[i] から targets[j] までの所要時間 (分、小数 1 桁)。max_minutes までに着かない組と、道に寄せられない地点は null",
+      }),
+      listing_minutes: z.array(z.array(z.number().int().nullable())).optional().openapi({
+        description:
+          "徒歩だけ。不動産の表示に関する公正競争規約の徒歩所要時間 (道路距離 80m を 1 分とし、1 分未満は切り上げ)。道路距離は経路タイルの徒歩の時間 (分速 80m) から求める",
+      }),
+      sources: z.array(Snapped),
+      targets: z.array(Snapped),
+      source: Source,
+    })
+    .openapi("Matrix");
+
+  const matrixRoute = createRoute({
+    method: "post",
+    path: "/v1/matrix",
+    summary: "所要時間",
+    description: [
+      "出発地から目的地への道のりの所要時間を、すべての組についてまとめて返す (物件から最寄り駅まで徒歩何分、店舗から競合店まで車で何分など)。",
+      "地点は到達圏と同じく最も近い道に寄せ、その道の途中から数える。速さも到達圏と同じ。",
+      `地点数の上限は、出発地と目的地の少ない側の地点数 × max_minutes が徒歩 ${MATRIX_LIMITS.walk.budget}、自転車 ${MATRIX_LIMITS.bike.budget}、車 ${MATRIX_LIMITS.car.budget} まで (車 30 分なら少ない側 ${MATRIX_LIMITS.car.budget / 30} 地点、車 10 分なら ${MATRIX_LIMITS.car.budget / 10} 地点)。多い側は ${MATRIX_LIMITS.walk.points} 地点まで。`,
+      "回数の上限は 1 回の呼び出しで 1 回と数える。",
+    ].join(""),
+    request: {
+      body: { content: { "application/json": { schema: MatrixRequest } }, required: true },
+    },
+    responses: {
+      200: { content: { "application/json": { schema: Matrix } }, description: "所要時間" },
+      400: error("問い合わせの誤り"),
+      401: error("API キーが無効"),
+      403: error("Origin が登録されていない、またはキーが停止している"),
+      429: error("回数の上限を超えた"),
+      502: error("経路タイルを読めない"),
+    },
+  });
+
+  app.openapi(matrixRoute, async (c) => {
+    const { sources, targets, mode, max_minutes } = c.req.valid("json");
+    const { maxMinutes } = MODES[mode];
+    const limit = MATRIX_LIMITS[mode];
+    const bad = (message: string) =>
+      c.json({ error: { code: "invalid_request", message } }, 400, { "Cache-Control": "no-store" });
+    if (max_minutes !== undefined && max_minutes > maxMinutes)
+      return bad(`max_minutes: ${mode} は ${maxMinutes} 分までです`);
+    const max = max_minutes ?? maxMinutes;
+    const fewer = Math.min(sources.length, targets.length);
+    if (fewer * max > limit.budget)
+      return bad(
+        `sources・targets: ${mode} は少ない側の地点数 × max_minutes を ${limit.budget} までにしてください (いまは ${fewer} × ${max})`,
+      );
+    if (Math.max(sources.length, targets.length) > limit.points)
+      return bad(`sources・targets: ${limit.points} 地点までにしてください`);
+    const loaded = await load(c.env, waitUntilOf(c)).catch((e: unknown) => {
+      throw new Unavailable("経路タイルを読めません", { cause: e });
+    });
+    // 所要時間は探索を何度も行い、読んだタイルも持つので、どの移動手段も枠を全部取って isolate の中で 1 つずつ計算する
+    const m = await budget(BUDGET_MB, () =>
+      matrix(loaded.network(mode, { maxBytes: MATRIX_TILE_BYTES }), {
+        sources,
+        targets,
+        maxMinutes: max,
+      }),
+    );
+    const snapped = (p: (typeof m.sources)[number]) =>
+      p ? { lng: round(p.lng, 6), lat: round(p.lat, 6), distance_m: Math.round(p.distance) } : null;
+    return c.json(
+      {
+        mode,
+        max_minutes: max,
+        minutes: m.minutes.map((row) => row.map((t) => (t === null ? null : round(t, 1)))),
+        ...(mode === "walk" && {
+          listing_minutes: m.minutes.map((row) => row.map(listingMinutes)),
+        }),
+        sources: m.sources.map(snapped),
+        targets: m.targets.map(snapped),
+        source: { dataset: c.env.DATASET, version: loaded.version, attribution: ATTRIBUTION },
+      },
+      200,
+      { "Cache-Control": "no-store" },
+    );
+  });
+
   app.doc31("/openapi.json", {
     openapi: "3.1.0",
     security: [{ ApiKeyQuery: [] }, { ApiKeyBearer: [] }, {}],
@@ -228,8 +381,9 @@ export const makeApp = (load: Load) => {
       title: "Queria Routing",
       version: API_VERSION,
       description: [
-        "道路網から到達圏 (地点から徒歩・自転車・車で何分で行けるかの範囲) を計算する API。",
+        "道路網から到達圏 (地点から徒歩・自転車・車で何分で行けるかの範囲) と地点間の所要時間を計算する API。",
         "- `GET /v1/isochrone`: 到達圏を GeoJSON で返す",
+        "- `POST /v1/matrix`: 出発地から目的地への所要時間をまとめて返す",
         "計算は npm の `@queria-io/routing` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
         "API キーを `key` のクエリか `Authorization: Bearer` で渡す。キーは [queria.io](https://queria.io/settings/developer-keys) でログインして発行する。ブラウザから呼ぶときは、呼び出し元の Origin をキーに登録する。",
         `呼び出しの回数の上限は、${RATE_LIMIT}。結果を公開するときは \`source.attribution\` の出典も表示する。`,
@@ -265,6 +419,10 @@ export const makeApp = (load: Load) => {
   app.all("/v1/isochrone", (c) => {
     c.header("Allow", "GET");
     return fail(c, "method_not_allowed", "GET で呼んでください");
+  });
+  app.all("/v1/matrix", (c) => {
+    c.header("Allow", "POST");
+    return fail(c, "method_not_allowed", "POST で呼んでください");
   });
   app.notFound((c) => fail(c, "not_found", "見つかりません"));
   return app;
