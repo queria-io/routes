@@ -1,7 +1,7 @@
 // Standard grid squares of Japan (JIS X 0410 regional mesh), on which statistics such as the
 // census population per 250 m mesh are published
 
-import { area2, type MultiPolygon } from "./contour";
+import { area2, type MultiPolygon } from "./contour.js";
 
 /** A cell of a grid: longitude and latitude divided by the cell size, rounded down */
 export type Cell = readonly [cx: number, cy: number];

@@ -1,5 +1,5 @@
 import { PMTiles, ResolvedValueCache, type Source, tileIdToZxy, zxyToTileId } from "pmtiles";
-import { type NodeTile, type ProfileTile, parseNodeTile, parseProfileTile } from "./tiles";
+import { type NodeTile, type ProfileTile, parseNodeTile, parseProfileTile } from "./tiles.js";
 
 export const ZOOM = 12;
 

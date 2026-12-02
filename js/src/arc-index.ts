@@ -1,9 +1,9 @@
 // A grid over a tile of the arcs a search may start on, so that snapping a point looks only at the
 // arcs near it. Built once for each profile tile that is read.
 import { tileIdToZxy } from "pmtiles";
-import { headKey, localOf, tileOf } from "./search";
-import type { Network } from "./source";
-import type { NodeTile, ProfileTile } from "./tiles";
+import { headKey, localOf, tileOf } from "./search.js";
+import type { Network } from "./source.js";
+import type { NodeTile, ProfileTile } from "./tiles.js";
 
 /** Cells along each side of a tile (about 300 m at zoom 12 in Japan) */
 export const GRID = 32;

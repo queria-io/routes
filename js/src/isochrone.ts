@@ -1,9 +1,9 @@
-import { contour, type Grid } from "./contour";
-import type { MultiPolygon } from "./contour";
-import { type Direction, headKey, localOf, type Reached, search, tileOf } from "./search";
-import { type LngLat, snap, type Start } from "./snap";
-import type { Network } from "./source";
-import type { NodeTile } from "./tiles";
+import { contour, type Grid } from "./contour.js";
+import type { MultiPolygon } from "./contour.js";
+import { type Direction, headKey, localOf, type Reached, search, tileOf } from "./search.js";
+import { type LngLat, snap, type Start } from "./snap.js";
+import type { Network } from "./source.js";
+import type { NodeTile } from "./tiles.js";
 
 export type { LngLat };
 

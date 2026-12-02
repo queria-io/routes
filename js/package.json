@@ -1,13 +1,38 @@
 {
   "name": "@queria-io/routing",
-  "version": "0.0.0",
+  "version": "0.0.0-semantic-release",
   "description": "Travel-time areas (isochrones) on routing tiles, in browsers and serverless workers",
+  "keywords": [
+    "isochrone",
+    "routing",
+    "pmtiles",
+    "cloudflare-workers"
+  ],
+  "homepage": "https://github.com/queria-io/routing#readme",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/queria-io/routing.git",
+    "directory": "js"
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
   "type": "module",
+  "sideEffects": false,
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "pnpm build && cp ../README.md ../LICENSE .",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

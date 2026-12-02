@@ -2,6 +2,8 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "queria-routing",
   "main": "src/index.ts",
+  // ../js のソースを直接読む (npm の @queria-io/routing は dist を指す)
+  "alias": { "@queria-io/routing": "../js/src/index.ts" },
   "compatibility_date": "2025-12-01",
   "account_id": "57c6a116efc637fc3f21d0affea15508",
   // routing.queria.io で出す。workers.dev は計測用に残す

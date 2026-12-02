@@ -1,6 +1,6 @@
-import { search } from "./search";
-import { type LngLat, snap, type Start } from "./snap";
-import { type Network, tileAt } from "./source";
+import { search } from "./search.js";
+import { type LngLat, snap, type Start } from "./snap.js";
+import { type Network, tileAt } from "./source.js";
 
 export interface MatrixOptions {
   sources: readonly LngLat[];
