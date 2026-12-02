@@ -1,7 +1,8 @@
 """経路タイルのデータセットを作る。
 
 1. OpenStreetMap の日本の抽出 (.osm.pbf) を取得する。OSM_PBF に手元のファイルを渡すと取得しない
-2. 道路の区間と節点 (routing_build.osm) から経路タイル (routing_build.build) を作り、data/assets/<sha256> に置く
+2. 道路の区間と節点 (routing_build.osm) を作り、節点に Queria の elevation データセットの標高を付ける
+   (routing_build.elevation)。経路タイル (routing_build.build) を作り、data/assets/<sha256> に置く
 3. dbt でファイルの一覧 (main.tiles) を作る
 """
 
@@ -14,14 +15,18 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+import duckdb
+import numpy as np
 import osmium
+import pyarrow as pa
 from dbt.cli.main import dbtRunner
 
-from routing_build import build, osm
+from routing_build import build, elevation, osm
 
 SOURCE_URL = "https://download.geofabrik.de/asia/japan-latest.osm.pbf"
 DATA = Path("data")
-ARCHIVES = ("nodes", "walk", "car")
+ARCHIVES = ("nodes", "walk", "walk_flat", "car")
+ELEVATION = "https://data.queria.io/datasets/queria/elevation"
 
 logging.basicConfig(level=logging.INFO, format="%(message)s", force=True)
 logger = logging.getLogger("routing")
@@ -54,9 +59,43 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def add_heights(nodes: Path) -> None:
+    """Add elevation_m to the node file. The parts of the elevation archive (about 2 GB each)
+    that hold a node are fetched one at a time and deleted after use."""
+    con = duckdb.connect()
+    con.sql(f"ATTACH 'ducklake:{ELEVATION}/metadata.db' AS elevation (READ_ONLY)")
+    parts = con.sql(
+        "SELECT sha256, first_tile_id, last_tile_id FROM elevation.main.tiles WHERE name = 'dem10b' ORDER BY part"
+    ).fetchall()
+    if not parts:
+        raise SystemExit("elevation.main.tiles has no dem10b parts")
+    lon, lat = con.sql(f"SELECT longitude, latitude FROM '{nodes}'").fetchnumpy().values()
+    lookup = elevation.Lookup(lon, lat)
+    path = DATA / "elevation.pmtiles"
+    for digest, first, last in parts:
+        if not ((lookup.tile_ids >= first) & (lookup.tile_ids <= last)).any():
+            continue
+        logger.info("標高 %s (%d〜%d)", digest[:12], first, last)
+        # data.queria.io refuses urllib's default User-Agent
+        req = urllib.request.Request(f"{ELEVATION}/assets/{digest}", headers={"User-Agent": "routing-build"})
+        with urllib.request.urlopen(req) as res, open(path, "wb") as f:
+            shutil.copyfileobj(res, f, 1 << 20)
+        lookup.apply(str(path), first, last)
+        path.unlink()
+    con.register("h", pa.table({"elevation_m": lookup.height}))
+    con.sql(f"""
+        COPY (SELECT n.*, h.elevation_m FROM '{nodes}' n POSITIONAL JOIN h)
+        TO '{nodes}.tmp' (FORMAT parquet)
+    """)
+    Path(f"{nodes}.tmp").replace(nodes)
+    known = int(np.isfinite(lookup.height).sum())
+    logger.info("標高のある節点 %d / %d", known, len(lookup.height))
+
+
 def tiles(pbf: Path, at: str) -> None:
     edges, nodes, out = DATA / "road_edge.parquet", DATA / "road_node.parquet", DATA / "tiles"
     osm.main(str(pbf), str(edges), str(nodes))
+    add_heights(nodes)
     build.main(str(edges), str(nodes), str(out))
     assets = DATA / "assets"
     assets.mkdir(exist_ok=True)

@@ -82,7 +82,7 @@ curl -X POST "https://routing.queria.io/v1/matrix?key=qa_..." -H "Content-Type: 
   -d '{"sources":[{"lng":139.3943,"lat":35.6795}],"targets":[{"lng":139.4007,"lat":35.6716}],"mode":"walk"}'
 ```
 
-応答の `minutes[i][j]` が `sources[i]` から `targets[j]` までの分です。`max_minutes`（既定は到達圏の上限と同じ）までに着かない組は `null` です。徒歩では、不動産の表示に関する公正競争規約の徒歩所要時間（道路距離 80m を 1 分とし、1 分未満は切り上げ）を `listing_minutes` で返します。経路タイルの徒歩は分速 80m なので、道路距離は所要時間から求めます。`sources`・`targets` には道に寄せた位置と、渡した地点からの直線距離（`distance_m`、所要時間には入りません）を返します。
+応答の `minutes[i][j]` が `sources[i]` から `targets[j]` までの分です。`max_minutes`（既定は到達圏の上限と同じ）までに着かない組は `null` です。徒歩では、不動産の表示に関する公正競争規約の徒歩所要時間（道路距離 80m を 1 分とし、1 分未満は切り上げ）を `listing_minutes` で返します。道路距離は、坂を入れない徒歩の経路タイル（`walk_flat`、分速 80m）の所要時間から求めます。`sources`・`targets` には道に寄せた位置と、渡した地点からの直線距離（`distance_m`、所要時間には入りません）を返します。
 
 分数の上限は徒歩が 60 分、車が 30 分です。東京都心（新宿駅）で測った結果は次のとおりです（Node.js、手元のファイルから読んだ値）。
 
@@ -117,7 +117,13 @@ curl -X POST "https://routing.queria.io/v1/matrix?key=qa_..." -H "Content-Type: 
 
 ## データセット
 
-`main.py` が OpenStreetMap の日本の抽出（Geofabrik の `japan-latest.osm.pbf`）を取得し、`routing_build.osm` と `routing_build.build` で経路タイルを作って `data/assets/<sha256>` に置き、dbt で一覧の表 `main.tiles` を作ります。`scripts/build.sh` がこれを実行し、fdl で Queria に新しいバージョンとして公開します。手元の抽出で試すときは `OSM_PBF` にそのパスを渡します。
+`main.py` が OpenStreetMap の日本の抽出（Geofabrik の `japan-latest.osm.pbf`）を取得し、`routing_build.osm` で道路の区間と節点を作ります。節点には Queria のデータセット `elevation`（国土地理院の標高タイル DEM10B）から、節点を含む 10m のマスの標高を付けます（`routing_build.elevation`。2GB ずつのファイルを 1 つずつ取得し、使い終わったら消します）。`routing_build.build` で経路タイルを作って `data/assets/<sha256>` に置き、dbt で一覧の表 `main.tiles` を作ります。
+
+移動手段ごとの所要時間は次のとおりです。
+
+- `walk`: 平らな道を分速 80m とし、Tobler のハイキング関数（速さ 6·exp(−3.5·|勾配 + 0.05|) km/h）の平らな道との比で上りと急な下りを遅くします。勾配は、区間を含む交差点から交差点までの道の両端の標高の差を道のりで割った値です。10m のマスの標高は道の脇の斜面を含むことがあり、数十 m の区間で測ると勾配が大きくずれるためです。橋とトンネル、標高の無い節点（海の上など）の区間は平らとして扱います。行きと帰りで時間が違うので、in と out の両方の隣接リストを持ちます
+- `walk_flat`: 坂を入れない徒歩（分速 80m）。所要時間 API の `listing_minutes` が道路距離を求めるのに使います
+- `car`: 道路の種類ごとの速さ（制限速度が分かればそれを上限）`scripts/build.sh` がこれを実行し、fdl で Queria に新しいバージョンとして公開します。手元の抽出で試すときは `OSM_PBF` にそのパスを渡します。
 
 ```bash
 git clone https://github.com/queria-io/dataset-shared.git shared

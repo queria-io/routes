@@ -4,7 +4,7 @@ title: 経路タイル
 description: |-
   日本の道路網を地図タイルに分けた経路タイル（PMTiles）です。徒歩・車で、ある地点から何分で行けるか（到達圏）を、ブラウザやサーバーレス環境で計算するために使います。毎月、OpenStreetMap の日本の抽出から作り直しています。
 
-  出典：© OpenStreetMap contributors（ODbL 1.0）。Queria が加工したものです。
+  出典：© OpenStreetMap contributors（ODbL 1.0）、国土地理院（標高タイル）。Queria が加工したものです。
 topics:
   - 道路網
   - 到達圏
@@ -21,6 +21,9 @@ sources:
   - id: osm
     title: OpenStreetMap（Geofabrik の日本の抽出）
     url: https://download.geofabrik.de/asia/japan.html
+  - id: gsi_dem
+    title: 国土地理院 標高タイル（DEM10B、Queria の elevation データセット）
+    url: https://maps.gsi.go.jp/development/ichiran.html
 
 contributors:
   - id: osm

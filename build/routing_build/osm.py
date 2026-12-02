@@ -100,7 +100,7 @@ class Roads(osmium.SimpleHandler):
         self.lon = array("d")
         self.lat = array("d")
         self.start = array("q", [0])
-        # walk, car forward, car backward as bits 0..2
+        # walk, car forward, car backward, bridge, tunnel as bits 0..4
         self.mode = array("B")
         self.cls = array("B")
         self.limit = array("f")
@@ -134,14 +134,17 @@ class Roads(osmium.SimpleHandler):
             del self.lat[len(self.lat) - n :]
             return
         self.start.append(len(self.ref))
-        self.mode.append(walk | fwd << 1 | bwd << 2)
+        bridge = tags.get("bridge", "no") != "no"
+        tunnel = tags.get("tunnel", "no") != "no"
+        self.mode.append(walk | fwd << 1 | bwd << 2 | bridge << 3 | tunnel << 4)
         self.cls.append(CLASS_CODE[cls])
         limit = speed_kmh(tags)
         self.limit.append(math.nan if limit is None else limit)
 
 
 def edges_of(roads: Roads):
-    """Cut the ways at junctions and simplify each piece: the edges, as positions in the refs."""
+    """Cut the ways at junctions and simplify each piece: the edges, and the pieces they belong to,
+    as positions in the refs."""
     ref = np.frombuffer(roads.ref, dtype=np.int64)
     lon = np.frombuffer(roads.lon, dtype=np.float64)
     lat = np.frombuffer(roads.lat, dtype=np.float64)
@@ -157,6 +160,8 @@ def edges_of(roads: Roads):
     tails = array("q")
     heads = array("q")
     ways = array("q")
+    firsts = array("q")
+    lasts = array("q")
     for w in range(len(start) - 1):
         lo, hi = int(start[w]), int(start[w + 1]) - 1
         cuts = [lo, *(lo + 1 + np.flatnonzero(junction[lo + 1 : hi])).tolist(), hi]
@@ -170,17 +175,21 @@ def edges_of(roads: Roads):
                 tails.append(lo + i)
                 heads.append(lo + j)
                 ways.append(w)
+                firsts.append(a)
+                lasts.append(b)
     tail = np.frombuffer(tails, dtype=np.int64)
     head = np.frombuffer(heads, dtype=np.int64)
     way = np.frombuffer(ways, dtype=np.int64)
-    return ref, lon, lat, tail, head, way, along[head] - along[tail]
+    first = np.frombuffer(firsts, dtype=np.int64)
+    last = np.frombuffer(lasts, dtype=np.int64)
+    return ref, lon, lat, tail, head, way, along[head] - along[tail], first, last, along[last] - along[first]
 
 
 def main(pbf: str, edges_path: str, nodes_path: str) -> None:
     roads = Roads()
     with tempfile.NamedTemporaryFile(suffix=".locations") as index:
         roads.apply_file(pbf, locations=True, idx=f"sparse_file_array,{index.name}")
-    ref, lon, lat, tail, head, way, length = edges_of(roads)
+    ref, lon, lat, tail, head, way, length, piece_first, piece_last, piece_length = edges_of(roads)
     mode = np.frombuffer(roads.mode, dtype=np.uint8)[way]
     cls = np.array(CLASSES)[np.frombuffer(roads.cls, dtype=np.uint8)[way]]
     limit = np.frombuffer(roads.limit, dtype=np.float32)[way]
@@ -188,9 +197,16 @@ def main(pbf: str, edges_path: str, nodes_path: str) -> None:
         "from_node": ref[tail],
         "to_node": ref[head],
         "length_m": length,
+        # The piece of road between two junctions that the edge is part of (the same as the edge
+        # when the piece was not simplified into several edges)
+        "piece_from_node": ref[piece_first],
+        "piece_to_node": ref[piece_last],
+        "piece_length_m": piece_length,
         "walk": (mode & 1).astype(bool),
         "car_forward": (mode & 2).astype(bool),
         "car_backward": (mode & 4).astype(bool),
+        "bridge": (mode & 8).astype(bool),
+        "tunnel": (mode & 16).astype(bool),
         "class": cls,
         "speed_limit_kmh": pa.array(limit.astype(np.float64), mask=np.isnan(limit)),
     })

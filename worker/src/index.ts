@@ -36,7 +36,7 @@ export type Env = {
 const API_VERSION = "0.1.0";
 const RATE_LIMIT =
   "無料のキーは 1 分に 300 回・1 日 5 万回、Pro のキーは 1 分に 3,000 回、キーなしは IP アドレスごとに 1 分に 10 回・1 日 100 回まで";
-const ATTRIBUTION = ["© OpenStreetMap contributors"];
+const ATTRIBUTION = ["© OpenStreetMap contributors", "出典: 国土地理院 (標高タイル)"];
 const CENSUS_ATTRIBUTION = [
   "出典: 政府統計の総合窓口 (e-Stat)、総務省統計局「令和2年国勢調査」250m メッシュ統計",
 ];
@@ -71,7 +71,7 @@ export const MATRIX_LIMITS = {
  */
 const MATRIX_TILE_BYTES = 24e6;
 
-/** 不動産の表示に関する公正競争規約の徒歩の速さ (道路距離 80m を 1 分)。経路タイルの徒歩も同じ速さ */
+/** 不動産の表示に関する公正競争規約の徒歩の速さ (道路距離 80m を 1 分)。坂を入れない徒歩の経路タイル (walk_flat) も同じ速さ */
 const WALK_M_PER_MIN = 80;
 
 /**
@@ -108,7 +108,7 @@ const round = (x: number, digits: number) => Math.round(x * 10 ** digits) / 10 *
 
 /**
  * 不動産の表示に関する公正競争規約の徒歩所要時間。道路距離 80m を 1 分とし、1 分未満は切り上げる。
- * 道路距離は徒歩の時間 (分速 80m) から戻し、m に丸めてから割る。経路タイルの時間は区間ごとに 0.1 秒 (徒歩で約 13cm) 単位なので、
+ * 道路距離は坂を入れない徒歩 (walk_flat、分速 80m) の時間から戻し、m に丸めてから割る。経路タイルの時間は区間ごとに 0.1 秒 (徒歩で約 13cm) 単位なので、
  * 区間が多い道のりでは数十 cm ずれる。そのずれで割り切れる距離を 1 分多くしない
  */
 export const listingMinutes = (minutes: number | null): number | null =>
@@ -291,7 +291,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     description: [
       "地点から道のりで何分で行けるか (来られるか) の範囲を返す。地点は最も近い道に寄せ、その道の途中から数える。",
       `分数の上限は徒歩が ${MODES.walk.maxMinutes} 分、車が ${MODES.car.maxMinutes} 分。`,
-      "速さは徒歩が分速 80m、車は道路の種類ごとの控えめな走行速度。信号待ち・坂・混雑の時間帯は見ない。",
+      "速さは徒歩が平らな道で分速 80m (坂の上りと急な下りは Tobler のハイキング関数で遅くする)、車は道路の種類ごとの控えめな走行速度。信号待ち・混雑の時間帯は見ない。",
     ].join(""),
     request: {
       query: z.object({
@@ -449,7 +449,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       }),
       listing_minutes: z.array(z.array(z.number().int().nullable())).optional().openapi({
         description:
-          "徒歩だけ。不動産の表示に関する公正競争規約の徒歩所要時間 (道路距離 80m を 1 分とし、1 分未満は切り上げ)。道路距離は経路タイルの徒歩の時間 (分速 80m) から求める",
+          "徒歩だけ。不動産の表示に関する公正競争規約の徒歩所要時間 (道路距離 80m を 1 分とし、1 分未満は切り上げ)。道路距離は坂を入れない徒歩 (分速 80m) の最短の時間から求めるので、minutes の経路と違う道を通ることがある。max_minutes 分までに道路距離で着かない組は null",
       }),
       sources: z.array(Snapped),
       targets: z.array(Snapped),
@@ -500,14 +500,19 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       throw new Unavailable("経路タイルを読めません", { cause: e });
     });
     // 所要時間は探索を何度も行い、読んだタイルも持つので、どの移動手段も枠を全部取って isolate の中で 1 つずつ計算する
-    const m = await budget(
+    const run = (profile: string) =>
+      matrix(loaded.network(profile, { maxBytes: MATRIX_TILE_BYTES }), {
+        sources,
+        targets,
+        maxMinutes: max,
+      });
+    // 徒歩の listing_minutes は道路距離で決まるので、坂を入れない徒歩 (walk_flat) でもう一度探索する
+    const { m, flat } = await budget(
       BUDGET_MB,
-      () =>
-        matrix(loaded.network(mode, { maxBytes: MATRIX_TILE_BYTES }), {
-          sources,
-          targets,
-          maxMinutes: max,
-        }),
+      async () => ({
+        m: await run(mode),
+        flat: mode === "walk" ? await run("walk_flat") : undefined,
+      }),
       waitUntilOf(c),
     );
     const snapped = (p: (typeof m.sources)[number]) =>
@@ -517,9 +522,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         mode,
         max_minutes: max,
         minutes: m.minutes.map((row) => row.map((t) => (t === null ? null : round(t, 1)))),
-        ...(mode === "walk" && {
-          listing_minutes: m.minutes.map((row) => row.map(listingMinutes)),
-        }),
+        ...(flat && { listing_minutes: flat.minutes.map((row) => row.map(listingMinutes)) }),
         sources: m.sources.map(snapped),
         targets: m.targets.map(snapped),
         source: { dataset: c.env.DATASET, version: loaded.version, attribution: ATTRIBUTION },

@@ -72,7 +72,7 @@ describe("GET /v1/isochrone", () => {
     expect(body.source).toEqual({
       dataset: "queria/routing",
       version: "routing-20261202-abcdef12",
-      attribution: ["© OpenStreetMap contributors"],
+      attribution: ["© OpenStreetMap contributors", "出典: 国土地理院 (標高タイル)"],
     });
     // 5 分で東西に 400m ずつ。0.001 度 (約 90m) のマスで 9〜10 マス
     const xs = body.geometry.coordinates[0][0].map(([x]) => x);
@@ -235,6 +235,35 @@ describe("POST /v1/matrix", () => {
     expect(body.max_minutes).toBe(60);
     expect(body.sources[0]).toMatchObject({ distance_m: 0 });
     expect(body.source).toMatchObject({ dataset: "queria/routing" });
+  });
+
+  it("takes walking minutes for listings from the road distance, not from the slope", async () => {
+    // 坂で徒歩が 2 倍かかる道。listing_minutes は坂を入れない徒歩 (walk_flat) の時間から求める
+    const { network: uphill } = memoryNetwork(
+      lon,
+      lon.map(() => ORIGIN.lat),
+      twoWay(lon.slice(1).map((_, i) => [i, i + 1, 150])),
+    );
+    const slopes = makeApp(
+      async () => ({
+        version: "v",
+        network: (mode: string) => (mode === "walk_flat" ? network : uphill),
+      }),
+      loadStats,
+    );
+    const res = await slopes.request(
+      "/v1/matrix",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sources: [east(0)], targets: [east(410)] }),
+      },
+      env,
+    );
+    const body = (await res.json()) as MatrixBody;
+
+    expect(body.minutes).toEqual([[10.3]]);
+    expect(body.listing_minutes).toEqual([[6]]);
   });
 
   it("rounds walking minutes for listings up, but not a float error", () => {
