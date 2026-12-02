@@ -12,7 +12,7 @@ import {
   tableFiles,
   type Version,
 } from "@queria-io/fdl-js";
-import { type Network, pmtilesNetwork } from "@queria-io/routing";
+import { type Network, type NetworkOptions, pmtilesNetwork } from "@queria-io/routing";
 import type { Source } from "pmtiles";
 
 export const TILES_TABLE = "main.tiles";
@@ -25,7 +25,10 @@ export const versionName = (v: Version): string =>
   `routing-${v.record.created_at.slice(0, 10).replaceAll("-", "")}-${v.record.id.slice(0, 8)}`;
 
 /** 移動手段ごとの道路網。呼ぶたびに新しく作り、読んだタイルはその計算の間だけ持つ */
-export type Loaded = { version: string; network: (mode: string) => Network };
+export type Loaded = {
+  version: string;
+  network: (mode: string, options?: NetworkOptions) => Network;
+};
 
 /** バージョンの main.tiles の行 (アーカイブの名前 → アセットの sha256) */
 const archives = async (store: Store, v: Version): Promise<Map<string, string>> => {
@@ -80,12 +83,16 @@ export const fromDataset = (
     if (last?.id === v.record.id) return last.loaded;
     const loaded = archives(store, v).then((byName) => ({
       version: versionName(v),
-      network: (mode: string) =>
-        pmtilesNetwork((name) => {
-          const sha = byName.get(name);
-          if (!sha) throw new Unavailable(`no archive ${name}`);
-          return assetSource(store, sha, options.cache);
-        }, mode),
+      network: (mode: string, networkOptions?: NetworkOptions) =>
+        pmtilesNetwork(
+          (name) => {
+            const sha = byName.get(name);
+            if (!sha) throw new Unavailable(`no archive ${name}`);
+            return assetSource(store, sha, options.cache);
+          },
+          mode,
+          networkOptions,
+        ),
     }));
     last = { id: v.record.id, loaded };
     loaded.catch(() => {

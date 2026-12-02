@@ -5,7 +5,7 @@
 - `docs/spec.md`: 経路タイルの仕様（PMTiles v3、ズーム 12、節点と移動手段ごとの隣接リスト）
 - `build/`: OpenStreetMap の抽出（`.osm.pbf`）から経路タイルを作る Python のスクリプト
 - `js/`: 経路タイルを読んで到達圏を計算する TypeScript のライブラリ（npm `@queria-io/routing`）
-- `worker/`: 到達圏の API（`routing.queria.io/v1/isochrone`）。Cloudflare Workers で `js/` のライブラリを呼ぶ
+- `worker/`: 到達圏と所要時間の API（`routing.queria.io/v1/isochrone`・`/v1/matrix`）。Cloudflare Workers で `js/` のライブラリを呼ぶ
 
 ## 使い方
 
@@ -20,6 +20,21 @@ const cells = await isochrone(network, { center: { lng: 139.3943, lat: 35.6795 }
 
 `cellsToPolygon(cells, deg)` は、マスを合わせた形を GeoJSON の MultiPolygon（外周は反時計回り、穴は時計回り）にします。
 
+`matrix` は、出発地から目的地への所要時間をすべての組について返します。
+
+```ts
+import { matrix } from "@queria-io/routing";
+
+const { minutes } = await matrix(network, {
+  sources: [{ lng: 139.3943, lat: 35.6795 }],
+  targets: [{ lng: 139.4007, lat: 35.6716 }, { lng: 139.3876, lat: 35.6614 }],
+  maxMinutes: 30,
+});
+// minutes[i][j]: sources[i] から targets[j] までの分。maxMinutes までに着かない組は null
+```
+
+地点は到達圏と同じく最も近い道に寄せます。探索は出発地と目的地の少ない側の地点ごとに 1 回ずつ行い（出発地からは `out`、目的地へは `in`）、反対側の地点がすべて決まったところで止めます。2 つの地点が同じ道の上にあるときは、その道に沿った時間も比べます。
+
 ## API
 
 `worker/` は同じ計算を HTTP で返します。API キーは [queria.io](https://queria.io/settings/developer-keys) で発行します。
@@ -29,6 +44,15 @@ curl "https://routing.queria.io/v1/isochrone?lng=139.3943&lat=35.6795&minutes=10
 ```
 
 応答は GeoJSON の Feature で、`geometry` が到達圏の MultiPolygon、`properties` が条件、`source` が経路タイルのバージョンと出典です。仕様は `/docs` と `/openapi.json` にあります。経路タイルは Queria の `routing` データセットの `main.tiles` が指すアセットを読みます。
+
+所要時間は `POST /v1/matrix` に出発地と目的地を JSON で渡します。
+
+```bash
+curl -X POST "https://routing.queria.io/v1/matrix?key=qa_..." -H "Content-Type: application/json" \
+  -d '{"sources":[{"lng":139.3943,"lat":35.6795}],"targets":[{"lng":139.4007,"lat":35.6716}],"mode":"walk"}'
+```
+
+応答の `minutes[i][j]` が `sources[i]` から `targets[j]` までの分です。`max_minutes`（既定は到達圏の上限と同じ）までに着かない組は `null` です。徒歩では、不動産の表示に関する公正競争規約の徒歩所要時間（道路距離 80m を 1 分とし、1 分未満は切り上げ）を `listing_minutes` で返します。経路タイルの徒歩は分速 80m なので、道路距離は所要時間から求めます。`sources`・`targets` には道に寄せた位置と、渡した地点からの直線距離（`distance_m`、所要時間には入りません）を返します。
 
 分数の上限は徒歩・自転車が 60 分、車が 30 分です。東京都心（新宿駅）で測った結果は次のとおりです（Node.js、手元のファイルから読んだ値）。
 
@@ -41,9 +65,24 @@ curl "https://routing.queria.io/v1/isochrone?lng=139.3943&lat=35.6795&minutes=10
 
 車 45 分は Workers の isolate のメモリ（128MB）に収まらないので受けません。車 30 分も 2 つ同時には収まらないので、車の計算は isolate の中で 1 つずつ行います。
 
+所要時間の探索は、出発地と目的地の少ない側の地点ごとに 1 回で、1 回の手間は分数とともに増えます。そこで「少ない側の地点数 × `max_minutes`」に上限を置き、徒歩 6,000、自転車 3,000、車 300 までとしました（車 30 分なら少ない側 10 地点、車 15 分なら 20 地点）。多い側は 1,000 地点までです。同じ条件で測った結果は次のとおりです。地点は正方形の中に格子状に置き、次の探索のために持っておく経路タイルは Worker と同じくアーカイブごとに 24MB までにしています。
+
+| 条件 | 地点を置いた範囲 | 計算時間 | 読んだ量 | 計算中に持つメモリ |
+|---|---|---|---|---|
+| 徒歩 30 分、1,000 × 100 | 6km 四方 | 2.9 秒 | 7.5MB | 33MB |
+| 徒歩 60 分、100 × 100 | 15km 四方 | 3.6 秒 | 12.4MB | 43MB |
+| 徒歩 60 分、100 × 100 | 60km 四方 | 6.6 秒 | 89.5MB | 78MB |
+| 自転車 60 分、50 × 100 | 15km 四方 | 10.6 秒 | 14.5MB | 55MB |
+| 車 30 分、10 × 100 | 10km・30km 四方 | 7.6 秒 | 159.3MB | 49MB |
+| 車 15 分、20 × 1,000 | 15km 四方 | 3.1 秒 | 16.4MB | 48MB |
+
+計算中に持つメモリは、計算の途中でガベージコレクションをかけたあとの値です。車 30 分は 1 回の探索で 24MB より多くの経路タイルを使うので、探索ごとに読み直します（Worker では拠点のキャッシュから読みます）。所要時間の計算は、どの移動手段も isolate の中で 1 つずつ行います。
+
+測り方: 関東の OpenStreetMap（openstreetmap.fr の抽出）から経路タイルを作り、`js/bench/matrix.ts` で新宿駅の周りに地点を置いて流しました。
+
 ## 計算方法
 
-1. 中心から最も近い道に中心を寄せ、その道の途中から所要時間を数えます。30 個の節点まで行けない孤立した道は使わず、次に近い道を使います
+1. 中心から最も近い道に中心を寄せ、その道の途中から所要時間を数えます。30 個の節点まで行けない孤立した道は使わず、次に近い道を使います。1km 以内に道が無い地点は寄せません
 2. ダイクストラ法で探索します。隣のタイルの節点に着いたときに、そのタイルを読みます
 3. 時間内に着いた道（時間切れの道は着ける位置まで）が通るマスを到達圏とします
 
