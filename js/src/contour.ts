@@ -147,3 +147,37 @@ function nest(rings: Ring[]): MultiPolygon {
     coordinates: outers.map(({ outer, holes }) => [outer, ...holes].map(close)),
   };
 }
+
+/**
+ * The cells of a grid of `deg` degrees whose centers lie in the area, as [cx, cy] with
+ * cx = floor(lng / deg) and cy = floor(lat / deg). Points can then be matched to the area by
+ * comparing their cell numbers. Each row is filled between the crossings of the rings (even-odd)
+ */
+export function polygonCells(area: MultiPolygon, deg: number): [number, number][] {
+  const edges = area.coordinates.flat().flatMap((ring) => ring.slice(1).map((b, i) => [ring[i], b] as const));
+  if (edges.length === 0) return [];
+  const ys = edges.flatMap(([a, b]) => [a[1], b[1]]);
+  const [y0, y1] = [ys.reduce((a, b) => Math.min(a, b)), ys.reduce((a, b) => Math.max(a, b))].map((y) =>
+    Math.floor(y / deg),
+  );
+  const rows = new Map<number, number[]>();
+  for (const [[ax, ay], [bx, by]] of edges) {
+    // Rows whose center line y = (cy + 0.5) deg the edge crosses, counting its lower end only
+    const [lo, hi] = ay < by ? [ay, by] : [by, ay];
+    for (let cy = Math.ceil(lo / deg - 0.5) + 0; (cy + 0.5) * deg < hi; cy++) {
+      const y = (cy + 0.5) * deg;
+      if (y < lo) continue;
+      const x = ax + ((y - ay) * (bx - ax)) / (by - ay);
+      rows.set(cy, [...(rows.get(cy) ?? []), x]);
+    }
+  }
+  const cells: [number, number][] = [];
+  // `+ 0` turns -0 from Math.ceil into 0
+  for (let cy = y0; cy <= y1; cy++) {
+    const xs = (rows.get(cy) ?? []).sort((a, b) => a - b);
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+      for (let cx = Math.ceil(xs[i] / deg - 0.5) + 0; (cx + 0.5) * deg < xs[i + 1]; cx++) cells.push([cx, cy]);
+    }
+  }
+  return cells;
+}

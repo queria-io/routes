@@ -1,4 +1,4 @@
-export { contour, type Grid, type MultiPolygon } from "./contour";
+export { contour, type Grid, type MultiPolygon, polygonCells } from "./contour";
 export { isochrone, type IsochroneOptions, type LngLat, OFF_ROAD_SPEED } from "./isochrone";
 export { type Cell, type CellSize, meshCell, meshCode, type MeshShare, meshShares, type MeshSize } from "./mesh";
 export { type Matrix, matrix, type MatrixOptions, type SnappedPoint } from "./matrix";
