@@ -68,6 +68,8 @@ curl "https://routing.queria.io/v1/isochrone?lng=139.3943&lat=35.6795&minutes=10
 
 応答は GeoJSON の Feature で、`geometry` が到達圏の MultiPolygon、`properties` が条件、`source` が経路タイルのバージョンと出典です。仕様は `/docs` と `/openapi.json` にあります。経路タイルは Queria の `routing` データセットの `main.tiles` が指すアセットを読みます。
 
+`stats=census` を付けると、`properties.stats.census` に到達圏の中の人口・世帯・年齢区分（15 歳未満・15〜64 歳・65 歳以上・75 歳以上）・外国人人口を返します。令和2年国勢調査の 250m メッシュ統計（Queria の `area_profile` データセットの `profile.mesh_250m`）を、到達圏が重なる面積の割合（`meshShares`）で按分して合計します。メッシュの中では人が一様に住んでいると仮定しています。秘匿のメッシュは年齢などの内訳が無いので、内訳の合計が `population` に届かないことがあります。`stats` を付けても 1 回と数えます。
+
 所要時間は `POST /v1/matrix` に出発地と目的地を JSON で渡します。
 
 ```bash
