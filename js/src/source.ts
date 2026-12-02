@@ -22,11 +22,30 @@ export function tileAt(lon: number, lat: number): number {
 }
 
 /**
- * Each tile is read once and later calls share the same promise. The least recently used tile is
- * dropped past `size` tiles, and a read that fails is dropped so that the next call reads again
+ * Each tile is read once and later calls share the same promise. The least recently used tiles are
+ * dropped past `size` tiles or past `maxBytes` bytes (as `bytesOf` counts them), and a read that
+ * fails is dropped so that the next call reads again. A search keeps the tiles it uses itself
  */
-export const cached = <T>(read: (tile: number) => Promise<T>, size = CACHED_TILES) => {
+export const cached = <T>(
+  read: (tile: number) => Promise<T>,
+  size = CACHED_TILES,
+  maxBytes = Infinity,
+  bytesOf: (value: T) => number = () => 0,
+) => {
   const seen = new Map<number, Promise<T>>();
+  const bytes = new Map<number, number>();
+  let total = 0;
+  const drop = (tile: number) => {
+    seen.delete(tile);
+    total -= bytes.get(tile) ?? 0;
+    bytes.delete(tile);
+  };
+  const evict = (keep: number) => {
+    for (const tile of seen.keys()) {
+      if (seen.size <= size && total <= maxBytes) return;
+      if (tile !== keep) drop(tile);
+    }
+  };
   return (tile: number): Promise<T> => {
     const known = seen.get(tile);
     if (known) {
@@ -36,21 +55,44 @@ export const cached = <T>(read: (tile: number) => Promise<T>, size = CACHED_TILE
     }
     const p = read(tile);
     seen.set(tile, p);
-    p.catch(() => seen.get(tile) === p && seen.delete(tile));
-    if (seen.size > size) seen.delete(seen.keys().next().value ?? tile);
+    p.then(
+      (value) => {
+        if (seen.get(tile) !== p) return;
+        const b = bytesOf(value);
+        bytes.set(tile, b);
+        total += b;
+        evict(tile);
+      },
+      () => seen.get(tile) === p && drop(tile),
+    );
+    evict(tile);
     return p;
   };
 };
 
+export interface NetworkOptions {
+  /** Tiles kept per archive. Default CACHED_TILES */
+  size?: number;
+  /** Bytes of tiles kept per archive. Unlimited by default */
+  maxBytes?: number;
+}
+
 /** Header and directories are kept only once read, so a failed read is tried again */
 const archive = (source: string | Source) => new PMTiles(source, new ResolvedValueCache());
 
-const fromArchive = <T>(archive: PMTiles, parse: (b: ArrayBuffer) => T, size?: number) =>
-  cached(async (tile) => {
-    const [z, x, y] = tileIdToZxy(tile);
-    const r = await archive.getZxy(z, x, y);
-    return r ? parse(r.data) : undefined;
-  }, size);
+const fromArchive = <T>(archive: PMTiles, parse: (b: ArrayBuffer) => T, { size, maxBytes }: NetworkOptions) => {
+  const read = cached(
+    async (tile): Promise<[T, number] | undefined> => {
+      const [z, x, y] = tileIdToZxy(tile);
+      const r = await archive.getZxy(z, x, y);
+      return r ? [parse(r.data), r.data.byteLength] : undefined;
+    },
+    size,
+    maxBytes,
+    (r) => r?.[1] ?? 0,
+  );
+  return async (tile: number): Promise<T | undefined> => (await read(tile))?.[0];
+};
 
 /**
  * The networks of every profile of PMTiles archives, sharing the node tiles. `source` turns an
@@ -58,18 +100,21 @@ const fromArchive = <T>(archive: PMTiles, parse: (b: ArrayBuffer) => T, size?: n
  */
 export function pmtilesNetworks(
   source: (name: string) => string | Source,
-  size?: number,
+  options: NetworkOptions = {},
 ): (profile: string) => Network {
-  const nodes = fromArchive(archive(source("nodes")), parseNodeTile, size);
+  const nodes = fromArchive(archive(source("nodes")), parseNodeTile, options);
   const profiles = new Map<string, Network["profile"]>();
   return (profile) => {
     const known = profiles.get(profile);
-    const read = known ?? fromArchive(archive(source(profile)), parseProfileTile, size);
+    const read = known ?? fromArchive(archive(source(profile)), parseProfileTile, options);
     if (!known) profiles.set(profile, read);
     return { nodes, profile: read };
   };
 }
 
 /** The network of one profile of PMTiles archives (see pmtilesNetworks) */
-export const pmtilesNetwork = (source: (name: string) => string | Source, profile: string, size?: number): Network =>
-  pmtilesNetworks(source, size)(profile);
+export const pmtilesNetwork = (
+  source: (name: string) => string | Source,
+  profile: string,
+  options?: NetworkOptions,
+): Network => pmtilesNetworks(source, options)(profile);

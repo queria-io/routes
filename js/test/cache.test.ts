@@ -18,6 +18,14 @@ describe("cached", () => {
     expect(reads).toEqual([1, 2, 3, 2]);
   });
 
+  it("drops the least recently used tiles past the bytes given", async () => {
+    const reads: number[] = [];
+    const get = cached(async (t) => (reads.push(t), t), 100, 20, () => 10);
+    for (const t of [1, 2, 1, 3, 1, 2]) await get(t);
+
+    expect(reads).toEqual([1, 2, 3, 2]);
+  });
+
   it("reads again after a failed read", async () => {
     let fail = true;
     const get = cached(async (t) => {
