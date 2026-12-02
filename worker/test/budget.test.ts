@@ -18,15 +18,15 @@ describe("memoryBudget", () => {
     const [a, b, c] = [job(), job(), job()];
     const run = (name: string, mb: number, j: ReturnType<typeof job>) =>
       budget(mb, () => (started.push(name), j.run()));
-    const all = [run("car", 60, a), run("bike", 30, b), run("car2", 60, c)];
+    const all = [run("car", 60, a), run("walk", 30, b), run("car2", 60, c)];
     await tick();
-    expect(started).toEqual(["car", "bike"]);
+    expect(started).toEqual(["car", "walk"]);
     b.finish();
     await tick();
-    expect(started).toEqual(["car", "bike"]);
+    expect(started).toEqual(["car", "walk"]);
     a.finish();
     await tick();
-    expect(started).toEqual(["car", "bike", "car2"]);
+    expect(started).toEqual(["car", "walk", "car2"]);
     c.finish();
     await Promise.all(all);
   });

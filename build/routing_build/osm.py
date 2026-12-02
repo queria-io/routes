@@ -100,7 +100,7 @@ class Roads(osmium.SimpleHandler):
         self.lon = array("d")
         self.lat = array("d")
         self.start = array("q", [0])
-        # walk, bike, car forward, car backward as bits 0..3
+        # walk, car forward, car backward as bits 0..2
         self.mode = array("B")
         self.cls = array("B")
         self.limit = array("f")
@@ -118,13 +118,8 @@ class Roads(osmium.SimpleHandler):
         # motorroad=yes marks roads for motor vehicles only (trunk roads built as expressways)
         fast = cls == "motorway" or tags.get("motorroad") == "yes"
         walk = not fast and allowed(tags, ["foot", "access"], general)
-        bike = (
-            not fast
-            and cls != "steps"
-            and allowed(tags, ["bicycle", "vehicle", "access"], cls not in ("footway", "pedestrian", "corridor"))
-        )
         fwd, bwd = car_direction(tags, cls) if car else (False, False)
-        if not (walk or bike or fwd or bwd):
+        if not (walk or fwd or bwd):
             return
         n = 0
         for node in w.nodes:
@@ -139,7 +134,7 @@ class Roads(osmium.SimpleHandler):
             del self.lat[len(self.lat) - n :]
             return
         self.start.append(len(self.ref))
-        self.mode.append(walk | bike << 1 | fwd << 2 | bwd << 3)
+        self.mode.append(walk | fwd << 1 | bwd << 2)
         self.cls.append(CLASS_CODE[cls])
         limit = speed_kmh(tags)
         self.limit.append(math.nan if limit is None else limit)
@@ -194,9 +189,8 @@ def main(pbf: str, edges_path: str, nodes_path: str) -> None:
         "to_node": ref[head],
         "length_m": length,
         "walk": (mode & 1).astype(bool),
-        "bike": (mode & 2).astype(bool),
-        "car_forward": (mode & 4).astype(bool),
-        "car_backward": (mode & 8).astype(bool),
+        "car_forward": (mode & 2).astype(bool),
+        "car_backward": (mode & 4).astype(bool),
         "class": cls,
         "speed_limit_kmh": pa.array(limit.astype(np.float64), mask=np.isnan(limit)),
     })

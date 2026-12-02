@@ -1,4 +1,4 @@
-// 到達圏と所要時間の API。地点から徒歩・自転車・車で何分で行けるか (来られるか) の範囲を GeoJSON で返し (/v1/isochrone)、
+// 到達圏と所要時間の API。地点から徒歩・車で何分で行けるか (来られるか) の範囲を GeoJSON で返し (/v1/isochrone)、
 // 地点から地点への所要時間をまとめて返す (/v1/matrix) (README.md)。
 // 計算は @queria-io/routing で、ブラウザで計算するときと同じコード。この Worker は入口として、キーの照合と
 // 経路タイルの読み先だけを持つ。応答は Queria の API で共通の形 (snake_case・source・{"error":{"code","message"}})
@@ -51,7 +51,6 @@ type Stat = (typeof STATS)[number];
  */
 export const MODES = {
   walk: { maxMinutes: 60, spacing: 30, mb: 20 },
-  bike: { maxMinutes: 60, spacing: 30, mb: 32 },
   car: { maxMinutes: 30, spacing: 50, mb: 80 },
 } as const;
 
@@ -62,7 +61,6 @@ export const MODES = {
  */
 export const MATRIX_LIMITS = {
   walk: { budget: 6000, points: 1000 },
-  bike: { budget: 3000, points: 1000 },
   car: { budget: 300, points: 1000 },
 } as const;
 
@@ -217,7 +215,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
             "到達圏。道の所要時間を spacing_m 間隔の格子に置き、道から 60m までは徒歩 (分速 80m) で広げて、時間内の範囲の輪郭を引いた形。外周は反時計回り、穴は時計回り (RFC 7946)。道が無く届かないときは空の MultiPolygon",
         }),
       properties: z.object({
-        mode: z.enum(["walk", "bike", "car"]),
+        mode: z.enum(["walk", "car"]),
         minutes: z.number(),
         direction: z.enum(["in", "out"]),
         stats: z
@@ -273,7 +271,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
           .optional()
           .openapi({ description: "stats を指定したときだけ返す" }),
         spacing_m: z.number().int().openapi({
-          description: "輪郭を引いた格子の間隔 (メートル)。徒歩・自転車は 30、車は 50",
+          description: "輪郭を引いた格子の間隔 (メートル)。徒歩は 30、車は 50",
         }),
       }),
       source: Source,
@@ -291,15 +289,15 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     summary: "到達圏",
     description: [
       "地点から道のりで何分で行けるか (来られるか) の範囲を返す。地点は最も近い道に寄せ、その道の途中から数える。",
-      `分数の上限は徒歩・自転車が ${MODES.walk.maxMinutes} 分、車が ${MODES.car.maxMinutes} 分。`,
-      "速さは徒歩が分速 80m、自転車が分速 250m、車は道路の種類ごとの控えめな走行速度。信号待ち・坂・混雑の時間帯は見ない。",
+      `分数の上限は徒歩が ${MODES.walk.maxMinutes} 分、車が ${MODES.car.maxMinutes} 分。`,
+      "速さは徒歩が分速 80m、車は道路の種類ごとの控えめな走行速度。信号待ち・坂・混雑の時間帯は見ない。",
     ].join(""),
     request: {
       query: z.object({
         lng: z.coerce.number().min(122).max(154).openapi({ example: 139.3943 }),
         lat: z.coerce.number().min(20).max(46).openapi({ example: 35.6795 }),
         minutes: z.coerce.number().positive().openapi({ example: 10 }),
-        mode: z.enum(["walk", "bike", "car"]).default("walk"),
+        mode: z.enum(["walk", "car"]).default("walk"),
         direction: z.enum(["in", "out"]).default("in").openapi({
           description:
             "in: その地点に minutes 分以内で着ける範囲 (商圏)。out: その地点から minutes 分以内で行ける範囲。車の一方通行で違いが出る",
@@ -423,20 +421,20 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     .object({
       sources: z.array(Point).min(1).openapi({ description: "出発地" }),
       targets: z.array(Point).min(1).openapi({ description: "目的地" }),
-      mode: z.enum(["walk", "bike", "car"]).default("walk"),
+      mode: z.enum(["walk", "car"]).default("walk"),
       max_minutes: z
         .number()
         .positive()
         .optional()
         .openapi({
-          description: `これより遠い組は null にする。小さくすると速く返る。既定と上限は到達圏と同じ (徒歩・自転車 ${MODES.walk.maxMinutes} 分、車 ${MODES.car.maxMinutes} 分)`,
+          description: `これより遠い組は null にする。小さくすると速く返る。既定と上限は到達圏と同じ (徒歩 ${MODES.walk.maxMinutes} 分、車 ${MODES.car.maxMinutes} 分)`,
         }),
     })
     .openapi("MatrixRequest");
 
   const Matrix = z
     .object({
-      mode: z.enum(["walk", "bike", "car"]),
+      mode: z.enum(["walk", "car"]),
       max_minutes: z.number(),
       minutes: z.array(z.array(z.number().nullable())).openapi({
         description:
@@ -459,7 +457,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     description: [
       "出発地から目的地への道のりの所要時間を、すべての組についてまとめて返す (物件から最寄り駅まで徒歩何分、店舗から競合店まで車で何分など)。",
       "地点は到達圏と同じく最も近い道に寄せ、その道の途中から数える。速さも到達圏と同じ。",
-      `地点数の上限は、出発地と目的地の少ない側の地点数 × max_minutes が徒歩 ${MATRIX_LIMITS.walk.budget}、自転車 ${MATRIX_LIMITS.bike.budget}、車 ${MATRIX_LIMITS.car.budget} まで (車 30 分なら少ない側 ${MATRIX_LIMITS.car.budget / 30} 地点、車 10 分なら ${MATRIX_LIMITS.car.budget / 10} 地点)。多い側は ${MATRIX_LIMITS.walk.points} 地点まで。`,
+      `地点数の上限は、出発地と目的地の少ない側の地点数 × max_minutes が徒歩 ${MATRIX_LIMITS.walk.budget}、車 ${MATRIX_LIMITS.car.budget} まで (車 30 分なら少ない側 ${MATRIX_LIMITS.car.budget / 30} 地点、車 10 分なら ${MATRIX_LIMITS.car.budget / 10} 地点)。多い側は ${MATRIX_LIMITS.walk.points} 地点まで。`,
       "回数の上限は 1 回の呼び出しで 1 回と数える。",
     ].join(""),
     request: {
@@ -531,7 +529,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       title: "Queria Routing",
       version: API_VERSION,
       description: [
-        "道路網から到達圏 (地点から徒歩・自転車・車で何分で行けるかの範囲) と地点間の所要時間を計算する API。",
+        "道路網から到達圏 (地点から徒歩・車で何分で行けるかの範囲) と地点間の所要時間を計算する API。",
         "- `GET /v1/isochrone`: 到達圏を GeoJSON で返す",
         "- `POST /v1/matrix`: 出発地から目的地への所要時間をまとめて返す",
         "計算は npm の `@queria-io/routing` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",

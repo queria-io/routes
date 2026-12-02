@@ -21,7 +21,7 @@ from routing_build import build, osm
 
 SOURCE_URL = "https://download.geofabrik.de/asia/japan-latest.osm.pbf"
 DATA = Path("data")
-ARCHIVES = ("nodes", "walk", "bike", "car")
+ARCHIVES = ("nodes", "walk", "car")
 
 logging.basicConfig(level=logging.INFO, format="%(message)s", force=True)
 logger = logging.getLogger("routing")

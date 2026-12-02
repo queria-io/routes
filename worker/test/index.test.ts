@@ -257,7 +257,7 @@ describe("POST /v1/matrix", () => {
 
   it("gives no listing minutes except on foot", async () => {
     const body = (await (
-      await post({ sources: [east(0)], targets: [east(200)], mode: "bike" })
+      await post({ sources: [east(0)], targets: [east(200)], mode: "car" })
     ).json()) as MatrixBody;
 
     expect(body.listing_minutes).toBeUndefined();

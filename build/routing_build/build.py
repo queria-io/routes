@@ -16,10 +16,9 @@ from pmtiles.writer import Writer
 ZOOM = 12
 MAX_TIME = 65535  # tenths of a second
 
-# Speeds of each profile. Walking and cycling are fixed; driving uses a speed per road
+# Speeds of each profile. Walking is fixed; driving uses a speed per road
 # class, capped by the speed limit when it is known.
 WALK_M_PER_MIN = 80
-BIKE_M_PER_MIN = 250
 CAR_KMH = {"motorway": 70, "trunk": 35, "primary": 30, "secondary": 27, "tertiary": 25, "service": 10}
 CAR_KMH_OTHER = 18
 
@@ -39,7 +38,7 @@ def read(edges_path: str, nodes_path: str):
     nodes = con.sql(f"SELECT node_id, longitude, latitude FROM '{nodes_path}'").fetchnumpy()
     speed = " ".join(f"WHEN '{k}' THEN {v}" for k, v in CAR_KMH.items())
     edges = con.sql(f"""
-        SELECT from_node, to_node, length_m, walk, bike, car_forward, car_backward,
+        SELECT from_node, to_node, length_m, walk, car_forward, car_backward,
           COALESCE(class <> 'motorway', TRUE) AS car_startable,
           LEAST(COALESCE(NULLIF(speed_limit_kmh, 0), 1000),
                 CASE class {speed} ELSE {CAR_KMH_OTHER} END) AS car_kmh
@@ -78,7 +77,7 @@ def arcs(edges, profile: str):
     else:
         ok = np.asarray(edges[profile])
         fwd = bwd = ok
-        seconds = length * 60 / (WALK_M_PER_MIN if profile == "walk" else BIKE_M_PER_MIN)
+        seconds = length * 60 / WALK_M_PER_MIN
         start = np.ones(len(length), dtype=bool)
     time = np.minimum(np.round(seconds * 10), MAX_TIME).astype(np.uint16)
     a, b = edges["_from"], edges["_to"]
@@ -191,7 +190,7 @@ def main(edges_path: str, nodes_path: str, out_dir: str) -> None:
             np.round(lat[rows] * 1e7).astype("<i4").tobytes(),
         ])
     write(out / "nodes.pmtiles", node_tiles, bounds)
-    for profile in ("walk", "bike", "car"):
+    for profile in ("walk", "car"):
         tiles = profile_tiles(profile, tile, local, counts, *arcs(edges, profile), symmetric=profile != "car")
         write(out / f"{profile}.pmtiles", tiles, bounds)
     for p in sorted(out.glob("*.pmtiles")):
