@@ -1,4 +1,4 @@
-// 需要に対して店が少ない地域 (/v1/underserved)。範囲の中の 250m メッシュごとに、メッシュの中心から catchment_m 以内の
+// 需要に対して店が少ない地域 (/v1/saturation)。範囲の中の 250m メッシュごとに、メッシュの中心から catchment_m 以内の
 // 需要 (国勢調査の人口など) と同じ業種の店の数を数え、「もう 1 店出したときの 1 店あたりの需要」で並べる。
 // 客も店も市区町村の境を越えて数える。需要は Queria の area_profile データセットの profile.mesh_250m、
 // 店は profile.mesh_250m_facility、全国の 1 店あたりの需要は profile.industry を読む
@@ -38,7 +38,7 @@ export type Industry = {
   facility_count: number;
 } & Record<Demand, number>;
 
-export type UnderservedTable = {
+export type SaturationTable = {
   version: string;
   /** メッシュコードの需要。行の無いメッシュは返さない */
   demand: (codes: string[], demand: Demand) => Promise<Map<string, number | null>>;
@@ -48,9 +48,9 @@ export type UnderservedTable = {
   industry: (code: string) => Promise<Industry | undefined>;
 };
 
-export type LoadUnderserved = (
+export type LoadSaturation = (
   waitUntil?: (p: Promise<unknown>) => void,
-) => Promise<UnderservedTable>;
+) => Promise<SaturationTable>;
 
 /** 250m メッシュの格子 (経度・緯度を大きさで割って切り捨てたもの) */
 const CELL = meshCell(250);
@@ -85,7 +85,7 @@ export const cellsWithin = (center: { lng: number; lat: number }, radius: number
     .filter((c) => distance(centerOf(c), center) <= radius);
 };
 
-export type UnderservedMesh = {
+export type SaturationMesh = {
   rank: number;
   mesh_code: string;
   lng: number;
@@ -97,7 +97,7 @@ export type UnderservedMesh = {
   national_ratio: number | null;
 };
 
-export type UnderservedOptions = {
+export type SaturationOptions = {
   /** 並べる 250m メッシュ (範囲の中に中心があるもの) */
   targets: Cell[];
   catchment: number;
@@ -142,11 +142,11 @@ export const catchmentCodes = (targets: Cell[], catchment: number): string[] => 
  * 需要は中心が catchment m 以内にあるメッシュの値の合計、店は位置が catchment m 以内にある数。
  * 並べるのは profile.mesh_250m に行のある (人か店のある) メッシュで、需要が minDemand 未満のものは外す
  */
-export const rankUnderserved = (
-  { targets, catchment, minDemand, nationalPerStore }: UnderservedOptions,
+export const rankSaturation = (
+  { targets, catchment, minDemand, nationalPerStore }: SaturationOptions,
   demand: Map<string, number | null>,
   stores: Store[],
-): UnderservedMesh[] => {
+): SaturationMesh[] => {
   const key = ([cx, cy]: Cell) => `${cx},${cy}`;
   const storesByCell = Map.groupBy(stores, (s) => key(cellOf(s.longitude, s.latitude)));
   // catchment の円にかかる隣のメッシュ。メッシュの中心からの距離で数えるので、片側に catchment + 対角線の半分まで見る
@@ -187,11 +187,11 @@ export const rankUnderserved = (
 
 const num = (v: unknown) => (v == null ? null : Number(v));
 
-/** Queria のデータセットの refs/heads/main が指すバージョンの、/v1/underserved が読む 3 つの表 */
-export const fromUnderservedDataset = (
+/** Queria のデータセットの refs/heads/main が指すバージョンの、/v1/saturation が読む 3 つの表 */
+export const fromSaturationDataset = (
   dataset: string,
   options: HttpOptions = {},
-): LoadUnderserved => {
+): LoadSaturation => {
   const store = httpStore(`https://data.queria.io/datasets/${dataset}/`, options);
   const main = openRef(store, "refs/heads/main");
   return async (waitUntil) => {

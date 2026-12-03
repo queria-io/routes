@@ -23,10 +23,10 @@ import {
   cellsInside,
   cellsWithin,
   DEMANDS,
-  fromUnderservedDataset,
-  type LoadUnderserved,
-  rankUnderserved,
-} from "./underserved";
+  fromSaturationDataset,
+  type LoadSaturation,
+  rankSaturation,
+} from "./saturation";
 import { checkKey, type KeyService } from "./keys";
 import { fromDataset, type Loaded, Unavailable } from "./source";
 import {
@@ -160,23 +160,23 @@ export type Load = (env: Env, waitUntil?: (p: Promise<unknown>) => void) => Prom
 /** stats のメッシュの表を読む。テストでは手元の行を渡す */
 export type LoadStats = (env: Env, waitUntil?: (p: Promise<unknown>) => void) => Promise<MeshTable>;
 
-const openedUnderserved = new Map<string, LoadUnderserved>();
-const underservedFromQueria = ({ STATS_DATASET, DATA_GATEWAY: gateway }: Env): LoadUnderserved => {
+const openedSaturation = new Map<string, LoadSaturation>();
+const saturationFromQueria = ({ STATS_DATASET, DATA_GATEWAY: gateway }: Env): LoadSaturation => {
   const open =
-    openedUnderserved.get(STATS_DATASET) ??
-    fromUnderservedDataset(STATS_DATASET, {
+    openedSaturation.get(STATS_DATASET) ??
+    fromSaturationDataset(STATS_DATASET, {
       fetch: gateway ? (input, init) => gateway.fetch(input, init) : fetch,
     });
-  openedUnderserved.set(STATS_DATASET, open);
+  openedSaturation.set(STATS_DATASET, open);
   return open;
 };
 
-/** /v1/underserved の範囲と商圏の半径 (m) の上限。読む範囲は半径の和の円で、東京都心で 1 回 数秒に収まるように決めた */
+/** /v1/saturation の範囲と商圏の半径 (m) の上限。読む範囲は半径の和の円で、東京都心で 1 回 数秒に収まるように決めた */
 /**
- * /v1/underserved の上限。並べるメッシュは 4,000 個 (約 250km²)、商圏の半径は 3,000m まで。読む範囲は並べるメッシュの商圏を
+ * /v1/saturation の上限。並べるメッシュは 4,000 個 (約 250km²)、商圏の半径は 3,000m まで。読む範囲は並べるメッシュの商圏を
  * 合わせた範囲で、東京都心の飲食店でも isolate のメモリに収まるように決めた (README.md)
  */
-export const UNDERSERVED_LIMITS = {
+export const SATURATION_LIMITS = {
   radius: 5000,
   catchment: 3000,
   limit: 500,
@@ -210,7 +210,7 @@ const fromQueria: Load = ({ DATASET, DATA_GATEWAY: gateway }, waitUntil) => {
 export const makeApp = (
   load: Load,
   loadStats: LoadStats = statsFromQueria,
-  loadUnderserved: (env: Env) => LoadUnderserved = underservedFromQueria,
+  loadSaturation: (env: Env) => LoadSaturation = saturationFromQueria,
 ) => {
   const waitUntilOf = (c: Context) => {
     try {
@@ -247,7 +247,7 @@ export const makeApp = (
     "/v1/matrix": ["POST"],
     "/v1/stats": ["GET", "HEAD", "POST"],
     "/v1/threshold": ["GET", "HEAD"],
-    "/v1/underserved": ["GET", "HEAD", "POST"],
+    "/v1/saturation": ["GET", "HEAD", "POST"],
   };
   app.use("/v1/*", async (c, next) => {
     if (!ACCEPTED[c.req.path]?.includes(c.req.method)) return next();
@@ -777,7 +777,7 @@ export const makeApp = (
     z.object({ type: z.literal("MultiPolygon"), coordinates: z.array(z.array(Ring).min(1)) }),
   ]);
 
-  /** 範囲。POST /v1/stats と POST /v1/underserved で同じ形で受ける */
+  /** 範囲。POST /v1/stats と POST /v1/saturation で同じ形で受ける */
   const AreaRequest = z.object({
     area: z
       .union([Geometry, z.object({ type: z.literal("Feature"), geometry: Geometry })])
@@ -1049,7 +1049,7 @@ export const makeApp = (
     );
   });
 
-  const UnderservedMesh = z
+  const SaturationMesh = z
     .object({
       rank: z.number().int(),
       mesh_code: z
@@ -1078,9 +1078,9 @@ export const makeApp = (
           "per_store_after_entry ÷ 全国の 1 店あたりの需要 (national.per_store)。1 より大きいほど全国より店が少ない",
       }),
     })
-    .openapi("UnderservedMesh");
+    .openapi("SaturationMesh");
 
-  const Underserved = z
+  const Saturation = z
     .object({
       industry: z.object({ code: z.string(), name: z.string() }),
       demand: z.enum(DEMANDS),
@@ -1104,10 +1104,10 @@ export const makeApp = (
         .number()
         .int()
         .openapi({ description: "min_demand 以上で並べたメッシュの数。meshes は上から limit 件" }),
-      meshes: z.array(UnderservedMesh),
+      meshes: z.array(SaturationMesh),
       source: Source,
     })
-    .openapi("Underserved");
+    .openapi("Saturation");
 
   const Industry = z
     .string()
@@ -1117,7 +1117,7 @@ export const makeApp = (
       description:
         "日本標準産業分類の中分類 (2 桁) か細分類 (4 桁、平成25年改定)。例: 58 飲食料品小売業、76 飲食店、7671 喫茶店、5891 コンビニエンスストア、7841 一般公衆浴場業、8231 学習塾、83 医療業、85 社会保険・社会福祉・介護事業。細分類は店名や台帳の業種から決まる店だけを数えるので、中分類より少なく数える",
     });
-  const Catchment = z.number().int().min(250).max(UNDERSERVED_LIMITS.catchment).openapi({
+  const Catchment = z.number().int().min(250).max(SATURATION_LIMITS.catchment).openapi({
     description: "客が来る範囲とみなす、メッシュの中心からの直線距離 (m)。既定は 1000",
   });
   const Demand = z.enum(DEMANDS).openapi({
@@ -1133,12 +1133,12 @@ export const makeApp = (
     .number()
     .int()
     .min(1)
-    .max(UNDERSERVED_LIMITS.limit)
+    .max(SATURATION_LIMITS.limit)
     .openapi({ description: "既定は 50" });
 
-  const underservedResponses = {
+  const saturationResponses = {
     200: {
-      content: { "application/json": { schema: Underserved } },
+      content: { "application/json": { schema: Saturation } },
       description: "並べたメッシュ",
     },
     400: error("問い合わせの誤り"),
@@ -1149,15 +1149,15 @@ export const makeApp = (
     502: error("250m メッシュの表を読めない"),
   };
 
-  const UNDERSERVED_DESCRIPTION = [
-    "範囲の中に中心がある 250m メッシュを、需要に対して業種の店が少ない順に並べる。",
+  const SATURATION_DESCRIPTION = [
+    "範囲の中に中心がある 250m メッシュを、需要に対して業種の店が少ない順 (小売飽和度指数の大きい順) に並べる。",
     "メッシュごとに、中心から catchment_m 以内の需要 (国勢調査の人口・年齢区分・世帯数) と業種の店の数を数え、もう 1 店出したときの 1 店あたりの需要 (需要 ÷ (店の数 + 1)) の大きい順に返す。",
     "客も店も範囲と市区町村の境を越えて数える。需要は住む人だけで、通勤・通学の人や駅の乗降客は入らない。",
     "店は Queria の poi (自治体の台帳・公的な施設一覧・公式の店舗一覧・Overture Maps を突き合わせたもの) の閉店を除いた店舗・施設。",
-    `並べるメッシュは ${UNDERSERVED_LIMITS.meshes.toLocaleString()} 個、catchment_m は ${UNDERSERVED_LIMITS.catchment.toLocaleString()} まで。`,
+    `並べるメッシュは ${SATURATION_LIMITS.meshes.toLocaleString()} 個、catchment_m は ${SATURATION_LIMITS.catchment.toLocaleString()} まで。`,
   ].join("");
 
-  type UnderservedQuery = {
+  type SaturationQuery = {
     industry: string;
     catchment_m: number;
     demand: (typeof DEMANDS)[number];
@@ -1171,19 +1171,19 @@ export const makeApp = (
     });
 
   /** 範囲の中に中心がある 250m メッシュを並べて返す */
-  const underservedIn = async (
+  const saturationIn = async (
     c: Context<{ Bindings: Env }>,
     targets: Cell[],
-    q: UnderservedQuery,
+    q: SaturationQuery,
     properties: { center?: { lng: number; lat: number }; radius_m?: number; city_code?: string },
     cacheControl: string,
   ) => {
-    if (targets.length > UNDERSERVED_LIMITS.meshes)
+    if (targets.length > SATURATION_LIMITS.meshes)
       return bad(
         c,
-        `area: 並べる 250m メッシュを ${UNDERSERVED_LIMITS.meshes.toLocaleString()} 個 (約 ${UNDERSERVED_LIMITS.meshes * 0.0625}km²) までにしてください (いまは ${targets.length.toLocaleString()} 個)`,
+        `area: 並べる 250m メッシュを ${SATURATION_LIMITS.meshes.toLocaleString()} 個 (約 ${SATURATION_LIMITS.meshes * 0.0625}km²) までにしてください (いまは ${targets.length.toLocaleString()} 個)`,
       );
-    const table = await loadUnderserved(c.env)(waitUntilOf(c)).catch(unavailable);
+    const table = await loadSaturation(c.env)(waitUntilOf(c)).catch(unavailable);
     const industry = await table.industry(q.industry).catch(unavailable);
     if (!industry) return notFound(c, `industry: ${q.industry} の店はありません`);
     const codes = catchmentCodes(targets, q.catchment_m);
@@ -1194,7 +1194,7 @@ export const makeApp = (
     const nationalPerStore = industry.facility_count
       ? industry[q.demand] / industry.facility_count
       : null;
-    const ranked = rankUnderserved(
+    const ranked = rankSaturation(
       { targets, catchment: q.catchment_m, minDemand: q.min_demand, nationalPerStore },
       demand,
       stores,
@@ -1224,16 +1224,16 @@ export const makeApp = (
     );
   };
 
-  const underservedGetRoute = createRoute({
+  const saturationGetRoute = createRoute({
     method: "get",
-    path: "/v1/underserved",
-    summary: "需要に対して店が少ない地域 (円)",
-    description: `地点から radius_m (${UNDERSERVED_LIMITS.radius.toLocaleString()}m まで) の円を範囲にする。多角形や市区町村コードで範囲を渡すときは POST で呼ぶ。${UNDERSERVED_DESCRIPTION}`,
+    path: "/v1/saturation",
+    summary: "小売飽和度: 需要に対して店が少ない地域 (円)",
+    description: `地点から radius_m (${SATURATION_LIMITS.radius.toLocaleString()}m まで) の円を範囲にする。多角形や市区町村コードで範囲を渡すときは POST で呼ぶ。${SATURATION_DESCRIPTION}`,
     request: {
       query: z.object({
         lng: z.coerce.number().pipe(Lng).openapi({ example: 139.3952 }),
         lat: z.coerce.number().pipe(Lat).openapi({ example: 35.6713 }),
-        radius_m: z.coerce.number().int().min(250).max(UNDERSERVED_LIMITS.radius).default(2000),
+        radius_m: z.coerce.number().int().min(250).max(SATURATION_LIMITS.radius).default(2000),
         industry: Industry,
         catchment_m: z.coerce.number().pipe(Catchment).default(1000),
         demand: Demand.default("population"),
@@ -1241,12 +1241,12 @@ export const makeApp = (
         limit: z.coerce.number().pipe(Limit).default(50),
       }),
     },
-    responses: underservedResponses,
+    responses: saturationResponses,
   });
 
-  app.openapi(underservedGetRoute, async (c) => {
+  app.openapi(saturationGetRoute, async (c) => {
     const { lng, lat, radius_m, ...q } = c.req.valid("query");
-    return underservedIn(
+    return saturationIn(
       c,
       cellsWithin({ lng, lat }, radius_m),
       q,
@@ -1255,32 +1255,32 @@ export const makeApp = (
     );
   });
 
-  const UnderservedRequest = AreaRequest.extend({
+  const SaturationRequest = AreaRequest.extend({
     industry: Industry,
     catchment_m: Catchment.default(1000),
     demand: Demand.default("population"),
     min_demand: MinDemand.default(500),
     limit: Limit.default(50),
-  }).openapi("UnderservedRequest");
+  }).openapi("SaturationRequest");
 
-  const underservedPostRoute = createRoute({
+  const saturationPostRoute = createRoute({
     method: "post",
-    path: "/v1/underserved",
-    summary: "需要に対して店が少ない地域 (多角形・円・市区町村)",
-    description: `範囲は POST /v1/stats と同じく、area の多角形 (到達圏の geometry など)、center と radius_m の円、city_code の市区町村のどれか 1 つで渡す。${UNDERSERVED_DESCRIPTION}回数の上限は 1 回の呼び出しで 1 回と数える。`,
+    path: "/v1/saturation",
+    summary: "小売飽和度: 需要に対して店が少ない地域 (多角形・円・市区町村)",
+    description: `範囲は POST /v1/stats と同じく、area の多角形 (到達圏の geometry など)、center と radius_m の円、city_code の市区町村のどれか 1 つで渡す。${SATURATION_DESCRIPTION}回数の上限は 1 回の呼び出しで 1 回と数える。`,
     request: {
-      body: { content: { "application/json": { schema: UnderservedRequest } }, required: true },
+      body: { content: { "application/json": { schema: SaturationRequest } }, required: true },
     },
-    responses: underservedResponses,
+    responses: saturationResponses,
   });
 
-  app.openapi(underservedPostRoute, async (c) => {
+  app.openapi(saturationPostRoute, async (c) => {
     const { area, center, radius_m, city_code, ...q } = c.req.valid("json");
     const found = await areaOf(c.env, { area, center, radius_m, city_code }, waitUntilOf(c));
     if ("error" in found) return found.notFound ? notFound(c, found.error) : bad(c, found.error);
     // 市区町村はそのメッシュを、円と多角形は中心が範囲に入るメッシュを並べる
     const targets = found.cells ?? cellsInside(found.polygon);
-    return underservedIn(c, targets, q, found.properties, "no-store");
+    return saturationIn(c, targets, q, found.properties, "no-store");
   });
 
   app.doc31("/openapi.json", {
@@ -1295,7 +1295,7 @@ export const makeApp = (
         "- `POST /v1/matrix`: 出発地から目的地への所要時間をまとめて返す",
         "- `GET /v1/stats`・`POST /v1/stats`: 円や渡した多角形の中の人口・世帯・施設を返す",
         "- `GET /v1/threshold`: 人口などが目標に届く到達圏の分数か円の半径を返す (限界値商圏)",
-        "- `GET /v1/underserved`・`POST /v1/underserved`: 需要に対して業種の店が少ない 250m メッシュを並べて返す",
+        "- `GET /v1/saturation`・`POST /v1/saturation`: 需要に対して業種の店が少ない 250m メッシュを小売飽和度の順に並べて返す",
         "計算は npm の `@queria-io/routing` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
         "API キーを `key` のクエリか `Authorization: Bearer` で渡す。キーは [queria.io](https://queria.io/settings/developer-keys) でログインして発行する。ブラウザから呼ぶときは、呼び出し元の Origin をキーに登録する。",
         `呼び出しの回数の上限は、${RATE_LIMIT}。結果を公開するときは \`source.attribution\` の出典も表示する。`,
@@ -1344,7 +1344,7 @@ export const makeApp = (
     c.header("Allow", "POST");
     return fail(c, "method_not_allowed", "POST で呼んでください");
   });
-  app.all("/v1/underserved", (c) => {
+  app.all("/v1/saturation", (c) => {
     c.header("Allow", "GET, POST");
     return fail(c, "method_not_allowed", "GET か POST で呼んでください");
   });
@@ -1352,4 +1352,4 @@ export const makeApp = (
   return app;
 };
 
-export default makeApp(fromQueria, statsFromQueria, underservedFromQueria);
+export default makeApp(fromQueria, statsFromQueria, saturationFromQueria);

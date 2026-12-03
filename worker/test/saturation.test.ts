@@ -1,7 +1,7 @@
 import { meshCell, meshCode } from "@queria-io/routing";
 import { describe, expect, it } from "vitest";
 
-import { cellsWithin, type UnderservedTable, rankUnderserved } from "../src/underserved";
+import { cellsWithin, type SaturationTable, rankSaturation } from "../src/saturation";
 import { makeApp } from "../src/index";
 
 const CENTER = { lng: 139.3952, lat: 35.6713 };
@@ -24,7 +24,7 @@ describe("cellsWithin", () => {
   });
 });
 
-describe("rankUnderserved", () => {
+describe("rankSaturation", () => {
   // 西 (-4, 0) に 1,000 人と店 2 件、東 (4, 0) に 1,000 人で店なし、中心に 100 人
   const demand = new Map([
     [codeAt(-4, 0), 1000],
@@ -44,7 +44,7 @@ describe("rankUnderserved", () => {
   };
 
   it("ranks meshes by demand per store after one more store", () => {
-    const ranked = rankUnderserved(options, demand, stores);
+    const ranked = rankSaturation(options, demand, stores);
 
     expect(ranked.map((m) => m.mesh_code)).toEqual([codeAt(4, 0), codeAt(-4, 0), codeAt(0, 0)]);
     expect(ranked[0]).toMatchObject({
@@ -65,7 +65,7 @@ describe("rankUnderserved", () => {
 
   it("counts demand and stores across the edge of the area", () => {
     // 範囲は中心のメッシュだけでも、商圏は 4 つ西 (1,124m) の人と店を数える
-    const ranked = rankUnderserved(
+    const ranked = rankSaturation(
       { ...options, targets: cellsWithin(at(0, 0), 100), catchment: 1200 },
       demand,
       stores,
@@ -75,13 +75,13 @@ describe("rankUnderserved", () => {
   });
 
   it("drops meshes below min_demand", () => {
-    const ranked = rankUnderserved({ ...options, minDemand: 500 }, demand, stores);
+    const ranked = rankSaturation({ ...options, minDemand: 500 }, demand, stores);
 
     expect(ranked.map((m) => m.mesh_code)).not.toContain(codeAt(0, 0));
   });
 });
 
-const table: UnderservedTable = {
+const table: SaturationTable = {
   version: "area_profile-20261202-abcdef12",
   demand: async (codes) => new Map(codes.includes(codeAt(0, 0)) ? [[codeAt(0, 0), 1200]] : []),
   stores: async (_codes, industry) =>
@@ -110,9 +110,9 @@ const app = makeApp(
   () => async () => table,
 );
 const env = { DATASET: "queria/routing", STATS_DATASET: "queria/area_profile" };
-const get = (query: string) => app.request(`/v1/underserved?${query}`, {}, env);
+const get = (query: string) => app.request(`/v1/saturation?${query}`, {}, env);
 
-describe("GET /v1/underserved", () => {
+describe("GET /v1/saturation", () => {
   it("returns the ranked meshes with the national value", async () => {
     const res = await get(`lng=${CENTER.lng}&lat=${CENTER.lat}&industry=58`);
     const body = (await res.json()) as Record<string, unknown>;
@@ -166,7 +166,7 @@ describe("GET /v1/underserved", () => {
     );
     const { lng, lat } = at(0, 0);
     const res = await edge.request(
-      `/v1/underserved?lng=${lng}&lat=${lat}&industry=58&radius_m=400&catchment_m=250&min_demand=0`,
+      `/v1/saturation?lng=${lng}&lat=${lat}&industry=58&radius_m=400&catchment_m=250&min_demand=0`,
       {},
       env,
     );
@@ -176,13 +176,13 @@ describe("GET /v1/underserved", () => {
   });
 
   it("answers only GET and POST", async () => {
-    const res = await app.request("/v1/underserved", { method: "PUT" }, env);
+    const res = await app.request("/v1/saturation", { method: "PUT" }, env);
     expect(res.status).toBe(405);
     expect(res.headers.get("Allow")).toBe("GET, POST");
   });
 });
 
-describe("POST /v1/underserved", () => {
+describe("POST /v1/saturation", () => {
   // 市区町村は中心のメッシュと東隣のメッシュの 2 つ
   const cityApp = makeApp(
     async () => {
@@ -198,7 +198,7 @@ describe("POST /v1/underserved", () => {
   );
   const post = (body: unknown) =>
     cityApp.request(
-      "/v1/underserved",
+      "/v1/saturation",
       {
         method: "POST",
         body: JSON.stringify(body),

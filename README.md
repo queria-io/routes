@@ -6,7 +6,7 @@
 - `docs/accuracy.md`: 到達圏の形と所要時間を Valhalla と、`stats=census` の人口を町丁目の按分と比較した結果
 - `build/`: OpenStreetMap の抽出（`.osm.pbf`）から経路タイルを作る Python のスクリプト
 - `js/`: 経路タイルを読んで到達圏を計算する TypeScript のライブラリ（npm `@queria-io/routing`）
-- `worker/`: 到達圏・所要時間・範囲の中の統計・需要に対して店が少ない地域の API（`routing.queria.io/v1/isochrone`・`/v1/matrix`・`/v1/stats`・`/v1/threshold`・`/v1/underserved`）。Cloudflare Workers で `js/` のライブラリを呼ぶ
+- `worker/`: 到達圏・所要時間・範囲の中の統計・需要に対して店が少ない地域の API（`routing.queria.io/v1/isochrone`・`/v1/matrix`・`/v1/stats`・`/v1/threshold`・`/v1/saturation`）。Cloudflare Workers で `js/` のライブラリを呼ぶ
 - 直下: 日本の経路タイルを Queria のデータセット `routing` として公開するビルド（`main.py`・`models/`・`tabledoc.yml`）。毎月 `.github/workflows/sync.yml` が OpenStreetMap の日本の抽出から作り直す
 
 ## 使い方
@@ -132,10 +132,10 @@ curl -X POST "https://routing.queria.io/v1/matrix?key=qa_..." -H "Content-Type: 
 
 測り方: 関東の OpenStreetMap（openstreetmap.fr の抽出）から経路タイルを作り、`js/bench/matrix.ts` で新宿駅の周りに地点を置いて流しました。
 
-需要に対して店が少ない地域は `GET /v1/underserved` で返します。
+需要に対して店が少ない地域は `GET /v1/saturation` で返します。並べる値は、小売の立地分析で使われる小売飽和度指数（需要 ÷ 店の量。大きいほど店が足りない）と同じ考え方です。
 
 ```bash
-curl "https://routing.queria.io/v1/underserved?lng=139.3952&lat=35.6713&industry=58&radius_m=3000&catchment_m=1000&key=qa_..."
+curl "https://routing.queria.io/v1/saturation?lng=139.3952&lat=35.6713&industry=58&radius_m=3000&catchment_m=1000&key=qa_..."
 ```
 
 地点から `radius_m`（既定 2,000、5,000 まで）の円の中に中心がある 250m メッシュごとに、メッシュの中心から `catchment_m`（既定 1,000、3,000 まで）以内の需要と、業種 `industry`（日本標準産業分類の中分類 2 桁か細分類 4 桁。喫茶店は 7671）の店の数を数えます。もう 1 店出したときの 1 店あたりの需要（需要 ÷ (店の数 + 1)）の大きい順に、`limit` 件（既定 50）を返します。
@@ -146,10 +146,10 @@ curl "https://routing.queria.io/v1/underserved?lng=139.3952&lat=35.6713&industry
 - 並べるのは `profile.mesh_250m` に行のある（人か店のある）メッシュだけで、需要が `min_demand`（既定 500）未満のものは外します
 - `national` は同じ表・同じ数え方で全国を数えた値（`profile.industry`）です。`national_ratio` は各メッシュの値を全国の 1 店あたりの需要で割った倍率です
 
-範囲を多角形や市区町村で渡すときは `POST /v1/underserved` で呼びます。範囲は `POST /v1/stats` と同じく、`area`（GeoJSON の Polygon・MultiPolygon。到達圏の応答もそのまま渡せます）、`center` と `radius_m` の円、`city_code`（5 桁の市区町村コード）のどれか 1 つで渡します。ほかの値は GET と同じ名前で JSON に入れます。並べるメッシュは 4,000 個（約 250km²）までです。
+範囲を多角形や市区町村で渡すときは `POST /v1/saturation` で呼びます。範囲は `POST /v1/stats` と同じく、`area`（GeoJSON の Polygon・MultiPolygon。到達圏の応答もそのまま渡せます）、`center` と `radius_m` の円、`city_code`（5 桁の市区町村コード）のどれか 1 つで渡します。ほかの値は GET と同じ名前で JSON に入れます。並べるメッシュは 4,000 個（約 250km²）までです。
 
 ```bash
-curl -X POST "https://routing.queria.io/v1/underserved?key=qa_..." -H "Content-Type: application/json" \
+curl -X POST "https://routing.queria.io/v1/saturation?key=qa_..." -H "Content-Type: application/json" \
   -d '{"city_code":"13212","industry":"7671","catchment_m":500}'
 ```
 
