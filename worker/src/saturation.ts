@@ -42,10 +42,10 @@ export type SaturationTable = {
   version: string;
   /** メッシュコードの需要。行の無いメッシュは返さない */
   demand: (codes: string[], demand: Demand) => Promise<Map<string, number | null>>;
-  /** メッシュコードの、業種 (産業分類の中分類 2 桁か細分類 4 桁) の店 */
-  stores: (codes: string[], industry: string) => Promise<Store[]>;
-  /** 業種の全国の値。表に無い業種は undefined */
-  industry: (code: string) => Promise<Industry | undefined>;
+  /** メッシュコードの、業種 (産業分類の中分類 2 桁か細分類 4 桁) のどれかに当たる店 */
+  stores: (codes: string[], industries: string[]) => Promise<Store[]>;
+  /** 業種の全国の値。表に無い業種は入らない */
+  industries: (codes: string[]) => Promise<Map<string, Industry>>;
 };
 
 export type LoadSaturation = (
@@ -214,15 +214,15 @@ export const fromSaturationDataset = (
         );
         return new Map(rows.map((r) => [r.mesh_code, num(r[column])]));
       },
-      stores: async (codes, industry) => {
-        // 2 桁は中分類 (industry_code)、4 桁は細分類 (industry_detail_code) で絞る
-        const column = industry.length === 2 ? "industry_code" : "industry_detail_code";
+      stores: async (codes, industries) => {
+        // 2 桁は中分類 (industry_code)、4 桁は細分類 (industry_detail_code) と比べる
+        const wanted = new Set(industries);
         const rows = await readRows<Store & Record<string, unknown>>(
           store,
           files(FACILITY_TABLE),
           codes,
-          ["mesh_code", "longitude", "latitude", column],
-          (r) => r[column] === industry,
+          ["mesh_code", "longitude", "latitude", "industry_code", "industry_detail_code"],
+          (r) => wanted.has(String(r.industry_code)) || wanted.has(String(r.industry_detail_code)),
         );
         return rows.map(({ mesh_code, longitude, latitude }) => ({
           mesh_code,
@@ -230,7 +230,7 @@ export const fromSaturationDataset = (
           latitude,
         }));
       },
-      industry: async (code) => {
+      industries: async (codes) => {
         const rows = (
           await Promise.all(
             files(INDUSTRY_TABLE).map(async (f) =>
@@ -238,17 +238,22 @@ export const fromSaturationDataset = (
             ),
           )
         ).flat();
-        const row = rows.find((r) => r.industry_code === code);
-        if (!row) return undefined;
-        return {
-          industry_code: code,
-          industry_name: String(row.industry_name),
-          facility_count: Number(row.facility_count),
-          ...(Object.fromEntries(DEMANDS.map((d) => [d, Number(row[d])])) as Record<
-            Demand,
-            number
-          >),
-        };
+        return new Map(
+          rows
+            .filter((r) => codes.includes(String(r.industry_code)))
+            .map((row): [string, Industry] => [
+              String(row.industry_code),
+              {
+                industry_code: String(row.industry_code),
+                industry_name: String(row.industry_name),
+                facility_count: Number(row.facility_count),
+                ...(Object.fromEntries(DEMANDS.map((d) => [d, Number(row[d])])) as Record<
+                  Demand,
+                  number
+                >),
+              },
+            ]),
+        );
       },
     };
   };

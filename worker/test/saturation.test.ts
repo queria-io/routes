@@ -84,23 +84,32 @@ describe("rankSaturation", () => {
 const table: SaturationTable = {
   version: "area_profile-20261202-abcdef12",
   demand: async (codes) => new Map(codes.includes(codeAt(0, 0)) ? [[codeAt(0, 0), 1200]] : []),
-  stores: async (_codes, industry) =>
-    industry === "58"
-      ? [{ mesh_code: codeAt(0, 0), longitude: CENTER.lng, latitude: CENTER.lat }]
-      : [],
-  industry: async (code) =>
-    code === "58"
-      ? {
-          industry_code: "58",
-          industry_name: "飲食料品小売業",
-          facility_count: 300,
-          population: 120_000,
-          population_under_15: 15_000,
-          population_15_64: 70_000,
-          population_65_over: 35_000,
-          households: 55_000,
-        }
-      : undefined,
+  // 58 の店が中心に 1 件、7671 の店が中心に 1 件
+  stores: async (_codes, industries) =>
+    ["58", "7671"]
+      .filter((code) => industries.includes(code))
+      .map(() => ({ mesh_code: codeAt(0, 0), longitude: CENTER.lng, latitude: CENTER.lat })),
+  industries: async (codes) =>
+    new Map(
+      [
+        ["58", "飲食料品小売業", 300],
+        ["7671", "喫茶店", 100],
+      ]
+        .filter(([code]) => codes.includes(String(code)))
+        .map(([code, name, count]) => [
+          String(code),
+          {
+            industry_code: String(code),
+            industry_name: String(name),
+            facility_count: Number(count),
+            population: 120_000,
+            population_under_15: 15_000,
+            population_15_64: 70_000,
+            population_65_over: 35_000,
+            households: 55_000,
+          },
+        ]),
+    ),
 };
 const app = makeApp(
   async () => {
@@ -119,7 +128,7 @@ describe("GET /v1/saturation", () => {
 
     expect(res.status).toBe(200);
     expect(body).toMatchObject({
-      industry: { code: "58", name: "飲食料品小売業" },
+      industries: [{ code: "58", name: "飲食料品小売業" }],
       demand: "population",
       radius_m: 2000,
       catchment_m: 1000,
@@ -132,11 +141,34 @@ describe("GET /v1/saturation", () => {
     });
   });
 
+  it("counts the stores of several industries as one set of competitors", async () => {
+    const res = await get(`lng=${CENTER.lng}&lat=${CENTER.lat}&industry=58,7671`);
+
+    expect(await res.json()).toMatchObject({
+      industries: [
+        { code: "58", name: "飲食料品小売業" },
+        { code: "7671", name: "喫茶店" },
+      ],
+      national: { demand: 120_000, stores: 400, per_store: 300 },
+      meshes: [{ stores: 2, per_store_after_entry: 400 }],
+    });
+  });
+
+  it("rejects repeated or nested industries", async () => {
+    const q = `lng=${CENTER.lng}&lat=${CENTER.lat}&industry=`;
+    expect((await get(`${q}58,58`)).status).toBe(400);
+    expect((await get(`${q}58,5811`)).status).toBe(400);
+    expect(
+      (await get(`${q}${Array.from({ length: 11 }, (_, i) => 60 + i).join(",")}`)).status,
+    ).toBe(400);
+    expect((await get(`${q}58,99`)).status).toBe(404);
+  });
+
   it("rejects unknown industries and too wide areas", async () => {
     expect((await get(`lng=${CENTER.lng}&lat=${CENTER.lat}&industry=99`)).status).toBe(404);
     expect((await get(`lng=${CENTER.lng}&lat=${CENTER.lat}&industry=5`)).status).toBe(400);
     expect((await get(`lng=${CENTER.lng}&lat=${CENTER.lat}&industry=767`)).status).toBe(400);
-    expect((await get(`lng=${CENTER.lng}&lat=${CENTER.lat}&industry=7671`)).status).toBe(404);
+    expect((await get(`lng=${CENTER.lng}&lat=${CENTER.lat}&industry=7699`)).status).toBe(404);
     expect(
       (await get(`lng=${CENTER.lng}&lat=${CENTER.lat}&industry=58&radius_m=6000`)).status,
     ).toBe(400);

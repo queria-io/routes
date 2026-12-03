@@ -181,6 +181,7 @@ export const SATURATION_LIMITS = {
   catchment: 3000,
   limit: 500,
   meshes: 4000,
+  industries: 10,
 } as const;
 
 const openedStats = new Map<string, ReturnType<typeof fromMeshDataset>>();
@@ -1082,7 +1083,9 @@ export const makeApp = (
 
   const Saturation = z
     .object({
-      industry: z.object({ code: z.string(), name: z.string() }),
+      industries: z
+        .array(z.object({ code: z.string(), name: z.string() }))
+        .openapi({ description: "数えた業種。店は合わせて 1 つの競合として数える" }),
       demand: z.enum(DEMANDS),
       center: z.object({ lng: z.number(), lat: z.number() }).optional(),
       radius_m: z.number().optional(),
@@ -1092,7 +1095,7 @@ export const makeApp = (
       national: z
         .object({
           demand: z.number().int().openapi({ description: "全国の需要の合計" }),
-          stores: z.number().int().openapi({ description: "全国の業種の店の数" }),
+          stores: z.number().int().openapi({ description: "全国の業種の店の数 (業種の合計)" }),
           per_store: z
             .number()
             .int()
@@ -1111,11 +1114,24 @@ export const makeApp = (
 
   const Industry = z
     .string()
-    .regex(/^(\d{2}|\d{4})$/, "日本標準産業分類の中分類 (2 桁) か細分類 (4 桁) で指定してください")
+    .regex(
+      /^(\d{2}|\d{4})(,(\d{2}|\d{4}))*$/,
+      "日本標準産業分類の中分類 (2 桁) か細分類 (4 桁) をカンマ区切りで指定してください",
+    )
+    .transform((v) => v.split(","))
+    .refine((codes) => codes.length <= SATURATION_LIMITS.industries, {
+      message: `業種は ${SATURATION_LIMITS.industries} 個までにしてください`,
+    })
+    .refine((codes) => new Set(codes).size === codes.length, {
+      message: "同じ業種を 2 回指定しないでください",
+    })
+    .refine((codes) => !codes.some((c) => c.length === 4 && codes.includes(c.slice(0, 2))), {
+      message: "中分類とその中の細分類を一緒に指定しないでください (店を 2 回数えるため)",
+    })
     .openapi({
-      example: "58",
-      description:
-        "日本標準産業分類の中分類 (2 桁) か細分類 (4 桁、平成25年改定)。例: 58 飲食料品小売業、76 飲食店、7671 喫茶店、5891 コンビニエンスストア、7841 一般公衆浴場業、8231 学習塾、83 医療業、85 社会保険・社会福祉・介護事業。細分類は店名や台帳の業種から決まる店だけを数えるので、中分類より少なく数える",
+      type: "string",
+      example: "7671,5612",
+      description: `カンマ区切りで ${SATURATION_LIMITS.industries} 個まで。複数の業種は、店を合わせて 1 つの競合として数える (喫茶店とハンバーガー店など)。日本標準産業分類の中分類 (2 桁) か細分類 (4 桁、平成25年改定)。例: 58 飲食料品小売業、76 飲食店、7671 喫茶店、5891 コンビニエンスストア、7841 一般公衆浴場業、8231 学習塾、83 医療業、85 社会保険・社会福祉・介護事業。細分類は店名や台帳の業種から決まる店だけを数えるので、中分類より少なく数える`,
     });
   const Catchment = z.number().int().min(250).max(SATURATION_LIMITS.catchment).openapi({
     description: "客が来る範囲とみなす、メッシュの中心からの直線距離 (m)。既定は 1000",
@@ -1158,7 +1174,7 @@ export const makeApp = (
   ].join("");
 
   type SaturationQuery = {
-    industry: string;
+    industry: string[];
     catchment_m: number;
     demand: (typeof DEMANDS)[number];
     min_demand: number;
@@ -1184,16 +1200,21 @@ export const makeApp = (
         `area: 並べる 250m メッシュを ${SATURATION_LIMITS.meshes.toLocaleString()} 個 (約 ${SATURATION_LIMITS.meshes * 0.0625}km²) までにしてください (いまは ${targets.length.toLocaleString()} 個)`,
       );
     const table = await loadSaturation(c.env)(waitUntilOf(c)).catch(unavailable);
-    const industry = await table.industry(q.industry).catch(unavailable);
-    if (!industry) return notFound(c, `industry: ${q.industry} の店はありません`);
+    const found = await table.industries(q.industry).catch(unavailable);
+    const missing = q.industry.filter((code) => !found.has(code));
+    if (missing.length) return notFound(c, `industry: ${missing.join(",")} の店はありません`);
+    const industries = q.industry.flatMap((code) => found.get(code) ?? []);
+    // 全国の需要はどの業種の行も同じ。店は業種の合計
+    const national = {
+      demand: industries[0][q.demand],
+      stores: industries.reduce((s, i) => s + i.facility_count, 0),
+    };
     const codes = catchmentCodes(targets, q.catchment_m);
     const [demand, stores] = await Promise.all([
       table.demand(codes, q.demand),
       table.stores(codes, q.industry),
     ]).catch(unavailable);
-    const nationalPerStore = industry.facility_count
-      ? industry[q.demand] / industry.facility_count
-      : null;
+    const nationalPerStore = national.stores ? national.demand / national.stores : null;
     const ranked = rankSaturation(
       { targets, catchment: q.catchment_m, minDemand: q.min_demand, nationalPerStore },
       demand,
@@ -1201,14 +1222,13 @@ export const makeApp = (
     );
     return c.json(
       {
-        industry: { code: industry.industry_code, name: industry.industry_name },
+        industries: industries.map((i) => ({ code: i.industry_code, name: i.industry_name })),
         demand: q.demand,
         ...properties,
         catchment_m: q.catchment_m,
         min_demand: q.min_demand,
         national: {
-          demand: industry[q.demand],
-          stores: industry.facility_count,
+          ...national,
           per_store: nationalPerStore === null ? null : Math.round(nationalPerStore),
         },
         total: ranked.length,
