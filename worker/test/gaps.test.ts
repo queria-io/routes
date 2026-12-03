@@ -37,8 +37,7 @@ describe("rankGaps", () => {
     latitude: at(-4, 0).lat,
   }));
   const options = {
-    center: at(0, 0),
-    radius: 1500,
+    targets: cellsWithin(at(0, 0), 1500),
     catchment: 500,
     minDemand: 0,
     nationalPerStore: 250,
@@ -66,7 +65,11 @@ describe("rankGaps", () => {
 
   it("counts demand and stores across the edge of the area", () => {
     // 範囲は中心のメッシュだけでも、商圏は 4 つ西 (1,124m) の人と店を数える
-    const ranked = rankGaps({ ...options, radius: 100, catchment: 1200 }, demand, stores);
+    const ranked = rankGaps(
+      { ...options, targets: cellsWithin(at(0, 0), 100), catchment: 1200 },
+      demand,
+      stores,
+    );
 
     expect(ranked).toEqual([expect.objectContaining({ demand: 2100, stores: 2 })]);
   });
@@ -172,8 +175,69 @@ describe("GET /v1/gaps", () => {
     expect(body).toMatchObject({ meshes: [{ mesh_code: codeAt(1, 1), stores: 1 }] });
   });
 
-  it("answers only GET", async () => {
-    const res = await app.request("/v1/gaps", { method: "POST" }, env);
+  it("answers only GET and POST", async () => {
+    const res = await app.request("/v1/gaps", { method: "PUT" }, env);
     expect(res.status).toBe(405);
+    expect(res.headers.get("Allow")).toBe("GET, POST");
+  });
+});
+
+describe("POST /v1/gaps", () => {
+  // 市区町村は中心のメッシュと東隣のメッシュの 2 つ
+  const cityApp = makeApp(
+    async () => {
+      throw new Error("unused");
+    },
+    async () => ({
+      version: "area_profile-20261202-abcdef12",
+      rows: async () => [],
+      points: async () => [],
+      cityMeshes: async (code) => (code === "13212" ? [codeAt(0, 0), codeAt(1, 0)] : []),
+    }),
+    () => async () => table,
+  );
+  const post = (body: unknown) =>
+    cityApp.request(
+      "/v1/gaps",
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: { "Content-Type": "application/json" },
+      },
+      env,
+    );
+  const box = (d: number): [number, number][] => [
+    [CENTER.lng - d, CENTER.lat - d],
+    [CENTER.lng + d, CENTER.lat - d],
+    [CENTER.lng + d, CENTER.lat + d],
+    [CENTER.lng - d, CENTER.lat + d],
+    [CENTER.lng - d, CENTER.lat - d],
+  ];
+  const ranked = { meshes: [{ mesh_code: codeAt(0, 0), demand: 1200, stores: 1 }], total: 1 };
+
+  it("takes a circle like GET", async () => {
+    const res = await post({ center: CENTER, radius_m: 2000, industry: "58" });
+    expect(await res.json()).toMatchObject({ center: CENTER, radius_m: 2000, ...ranked });
+  });
+
+  it("takes a polygon such as an isochrone", async () => {
+    const res = await post({ area: { type: "Polygon", coordinates: [box(0.01)] }, industry: "58" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject(ranked);
+  });
+
+  it("takes a city code and ranks its meshes", async () => {
+    const res = await post({ city_code: "13212", industry: "58" });
+    expect(await res.json()).toMatchObject({ city_code: "13212", ...ranked });
+    expect((await post({ city_code: "99999", industry: "58" })).status).toBe(404);
+  });
+
+  it("takes exactly one area", async () => {
+    expect((await post({ industry: "58" })).status).toBe(400);
+    expect(
+      (await post({ city_code: "13212", center: CENTER, radius_m: 500, industry: "58" })).status,
+    ).toBe(400);
+    // 10km の円は 250m メッシュが 4,000 個を超える
+    expect((await post({ center: CENTER, radius_m: 10_000, industry: "58" })).status).toBe(400);
   });
 });

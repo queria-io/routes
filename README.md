@@ -89,6 +89,8 @@ curl -X POST "https://routing.queria.io/v1/stats?key=qa_..." -H "Content-Type: a
 
 円は球面上で中心から 64 方位に半径だけ進んだ点を結んだ多角形で、queria.io の SQL の関数 `trade_area_*` の円と同じ頂点です。半径は 10km まで、多角形は外接矩形が 250m メッシュ 20,000 個（約 1,250km²）・頂点 20,000 個までです。多角形の各環の向きは問いません（最初の環を外周、残りを穴とします）。
 
+`POST /v1/stats` には、多角形の代わりに `center` と `radius_m` の円か、`city_code`（5 桁の市区町村コード）を渡せます。市区町村は、中心がその市区町村の町丁目に入る 250m メッシュ（`profile.mesh_250m_city`）を按分せずに丸ごと数えるので、人口は公表値と 1% ほど違うことがあります（日野市は 189,561 人、公表値は 190,435 人）。政令指定都市と特別区部（13100）は区のメッシュを合わせた範囲です。
+
 人口などが目標の値に届く範囲（限界値商圏）は `/v1/threshold` で返します。`target` は `census` の値の名前（既定 `population`）、`value` が目標の値で、`mode` が `walk`・`car` なら到達圏の分数（1 分刻み）、`circle` なら円の半径（50m 刻み）のうち、値が `value` 以上になる最小のものを返します。
 
 ```bash
@@ -136,13 +138,22 @@ curl -X POST "https://routing.queria.io/v1/matrix?key=qa_..." -H "Content-Type: 
 curl "https://routing.queria.io/v1/gaps?lng=139.3952&lat=35.6713&industry=58&radius_m=3000&catchment_m=1000&key=qa_..."
 ```
 
-地点から `radius_m`（既定 2,000、5,000 まで）の範囲の 250m メッシュごとに、メッシュの中心から `catchment_m`（既定 1,000、3,000 まで）以内の需要と、業種 `industry`（日本標準産業分類の中分類 2 桁か細分類 4 桁。喫茶店は 7671）の店の数を数えます。もう 1 店出したときの 1 店あたりの需要（需要 ÷ (店の数 + 1)）の大きい順に、`limit` 件（既定 50）を返します。
+地点から `radius_m`（既定 2,000、5,000 まで）の円の中に中心がある 250m メッシュごとに、メッシュの中心から `catchment_m`（既定 1,000、3,000 まで）以内の需要と、業種 `industry`（日本標準産業分類の中分類 2 桁か細分類 4 桁。喫茶店は 7671）の店の数を数えます。もう 1 店出したときの 1 店あたりの需要（需要 ÷ (店の数 + 1)）の大きい順に、`limit` 件（既定 50）を返します。
 
 - 需要は `demand` で選びます。`population`（既定）・`population_under_15`・`population_15_64`・`population_65_over`・`households` で、中心が `catchment_m` 以内にある 250m メッシュの令和2年国勢調査の値の合計です。住む人だけを数えるので、通勤・通学の人や駅の乗降客は入りません
 - 店は `profile.mesh_250m_facility` の点のうち、位置が `catchment_m` 以内にあるものを数えます。細分類は店名や台帳の業種から決まった店だけに付くので、細分類で数えると中分類より少なくなります
 - 客も店も市区町村の境を越えて数えます。範囲の端のメッシュも、範囲の外の人と店を含めて数えます
 - 並べるのは `profile.mesh_250m` に行のある（人か店のある）メッシュだけで、需要が `min_demand`（既定 500）未満のものは外します
 - `national` は同じ表・同じ数え方で全国を数えた値（`profile.industry`）です。`national_ratio` は各メッシュの値を全国の 1 店あたりの需要で割った倍率です
+
+範囲を多角形や市区町村で渡すときは `POST /v1/gaps` で呼びます。範囲は `POST /v1/stats` と同じく、`area`（GeoJSON の Polygon・MultiPolygon。到達圏の応答もそのまま渡せます）、`center` と `radius_m` の円、`city_code`（5 桁の市区町村コード）のどれか 1 つで渡します。ほかの値は GET と同じ名前で JSON に入れます。並べるメッシュは 4,000 個（約 250km²）までです。
+
+```bash
+curl -X POST "https://routing.queria.io/v1/gaps?key=qa_..." -H "Content-Type: application/json" \
+  -d '{"city_code":"13212","industry":"7671","catchment_m":500}'
+```
+
+市区町村は、中心がその市区町村の町丁目に入る 250m メッシュ（`profile.mesh_250m_city`）を並べます。商圏はここでも市区町村の境を越えて数えます。
 
 東京都心（新宿駅、飲食店）で `radius_m=5000&catchment_m=3000` のとき、読むメッシュは 3,090、店は 75,426 件で、data.queria.io から読んで 5.2 秒、ヒープ 48MB に収まりました。
 

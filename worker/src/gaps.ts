@@ -11,10 +11,10 @@ import {
   tableFiles,
   type Version,
 } from "@queria-io/fdl-js";
-import { type Cell, meshCell, meshCode } from "@queria-io/routing";
+import { type Cell, meshCell, meshCode, type MultiPolygon } from "@queria-io/routing";
 
 import { Unavailable, versionName } from "./source";
-import { FACILITY_TABLE, MESH_TABLE, readRows } from "./stats";
+import { FACILITY_TABLE, insideArea, MESH_TABLE, readRows } from "./stats";
 
 export const INDUSTRY_TABLE = "profile.industry";
 
@@ -96,8 +96,8 @@ export type GapMesh = {
 };
 
 export type GapOptions = {
-  center: { lng: number; lat: number };
-  radius: number;
+  /** 並べる 250m メッシュ (範囲の中に中心があるもの) */
+  targets: Cell[];
   catchment: number;
   minDemand: number;
   /** 全国の 1 店あたりの需要。業種の店が全国に無ければ null */
@@ -106,34 +106,57 @@ export type GapOptions = {
 
 const round = (x: number, digits: number) => Math.round(x * 10 ** digits) / 10 ** digits;
 
+/** 範囲の中に中心がある 250m メッシュ。範囲の外接矩形のメッシュから、中心が範囲に入るものを残す */
+export const cellsInside = (area: MultiPolygon): Cell[] => {
+  const points = area.coordinates.flat(2);
+  const [x0, x1] = [Math.min(...points.map((p) => p[0])), Math.max(...points.map((p) => p[0]))];
+  const [y0, y1] = [Math.min(...points.map((p) => p[1])), Math.max(...points.map((p) => p[1]))];
+  const [cx0, cy0] = cellOf(x0, y0);
+  const [cx1, cy1] = cellOf(x1, y1);
+  return Array.from({ length: cy1 - cy0 + 1 }, (_, j) =>
+    Array.from({ length: cx1 - cx0 + 1 }, (_, i): Cell => [cx0 + i, cy0 + j]),
+  )
+    .flat()
+    .filter((c) => {
+      const { lng, lat } = centerOf(c);
+      return insideArea(area, [lng, lat]);
+    });
+};
+
 /**
- * 範囲 (center から radius m) の中の 250m メッシュを、中心から catchment m 以内の需要 ÷ (店の数 + 1) の大きい順に並べる。
+ * 並べるメッシュの商圏にかかる 250m メッシュのコード (需要と店を読むメッシュ)。位置が catchment m 以内の店は、
+ * 中心が catchment + 対角線の半分以内のメッシュにある
+ */
+export const catchmentCodes = (targets: Cell[], catchment: number): string[] => [
+  ...new Set(
+    targets.flatMap((c) =>
+      cellsWithin(centerOf(c), catchment + HALF_DIAGONAL_M).map((n) => meshCode(n, 250)),
+    ),
+  ),
+];
+
+/**
+ * targets の 250m メッシュを、中心から catchment m 以内の需要 ÷ (店の数 + 1) の大きい順に並べる。
  * 需要は中心が catchment m 以内にあるメッシュの値の合計、店は位置が catchment m 以内にある数。
  * 並べるのは profile.mesh_250m に行のある (人か店のある) メッシュで、需要が minDemand 未満のものは外す
  */
 export const rankGaps = (
-  { center, radius, catchment, minDemand, nationalPerStore }: GapOptions,
+  { targets, catchment, minDemand, nationalPerStore }: GapOptions,
   demand: Map<string, number | null>,
   stores: Store[],
 ): GapMesh[] => {
   const key = ([cx, cy]: Cell) => `${cx},${cy}`;
-  const demandByCell = new Map(
-    cellsWithin(center, radius + catchment).flatMap((c) => {
-      const v = demand.get(meshCode(c, 250));
-      return v == null ? [] : [[key(c), v] as const];
-    }),
-  );
   const storesByCell = Map.groupBy(stores, (s) => key(cellOf(s.longitude, s.latitude)));
   // catchment の円にかかる隣のメッシュ。メッシュの中心からの距離で数えるので、片側に catchment + 対角線の半分まで見る
   const near = (c: Cell) => cellsWithin(centerOf(c), catchment + HALF_DIAGONAL_M);
-  return cellsWithin(center, radius)
+  return targets
     .filter((c) => demand.has(meshCode(c, 250)))
     .map((c) => {
       const at = centerOf(c);
       const around = near(c);
       const d = around
         .filter((n) => distance(centerOf(n), at) <= catchment)
-        .reduce((s, n) => s + (demandByCell.get(key(n)) ?? 0), 0);
+        .reduce((s, n) => s + (demand.get(meshCode(n, 250)) ?? 0), 0);
       const s = around
         .flatMap((n) => storesByCell.get(key(n)) ?? [])
         .filter((p) => distance({ lng: p.longitude, lat: p.latitude }, at) <= catchment).length;

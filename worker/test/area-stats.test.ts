@@ -154,6 +154,28 @@ describe("POST /v1/stats", () => {
     expect((await json(large)).error.message).toContain("20,000");
   });
 
+  it("takes a city code and counts its meshes whole", async () => {
+    const cityApp = makeApp(load, async () => ({
+      ...(await loadStats(env)),
+      cityMeshes: async (code) => (code === "13212" ? ["5339242211", "5339242212"] : []),
+    }));
+    const request = (city_code: string) =>
+      cityApp.request(
+        "/v1/stats",
+        {
+          method: "POST",
+          body: JSON.stringify({ city_code }),
+          headers: { "Content-Type": "application/json" },
+        },
+        env,
+      );
+    const body = await json(await request("13212"));
+
+    expect(body.properties.city_code).toBe("13212");
+    expect(body.properties.stats.census.population).toBeCloseTo(200, 0);
+    expect((await request("99999")).status).toBe(404);
+  });
+
   it("checks the key of a POST", async () => {
     const KEYS = {
       check: async () => ({

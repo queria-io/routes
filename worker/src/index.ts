@@ -5,10 +5,10 @@
 // 経路タイルの読み先だけを持つ。応答は Queria の API で共通の形 (snake_case・source・{"error":{"code","message"}})
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import {
+  type Cell,
   isochrone,
   isochroneLevels,
   matrix,
-  meshCode,
   meshShares,
   type MultiPolygon,
 } from "@queria-io/routing";
@@ -16,13 +16,14 @@ import type { Context } from "hono";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 
-import { boundingMeshes, circle, toMultiPolygon, vertices } from "./area";
+import { boundingMeshes, cellOfCode, circle, meshSquares, toMultiPolygon, vertices } from "./area";
 import { memoryBudget } from "./budget";
 import {
+  catchmentCodes,
+  cellsInside,
   cellsWithin,
   DEMANDS,
   fromGapDataset,
-  HALF_DIAGONAL_M,
   type LoadGaps,
   rankGaps,
 } from "./gaps";
@@ -171,7 +172,11 @@ const gapsFromQueria = ({ STATS_DATASET, DATA_GATEWAY: gateway }: Env): LoadGaps
 };
 
 /** /v1/gaps の範囲と商圏の半径 (m) の上限。読む範囲は半径の和の円で、東京都心で 1 回 数秒に収まるように決めた */
-export const GAP_LIMITS = { radius: 5000, catchment: 3000, limit: 500 } as const;
+/**
+ * /v1/gaps の上限。並べるメッシュは 4,000 個 (約 250km²)、商圏の半径は 3,000m まで。読む範囲は並べるメッシュの商圏を
+ * 合わせた範囲で、東京都心の飲食店でも isolate のメモリに収まるように決めた (README.md)
+ */
+export const GAP_LIMITS = { radius: 5000, catchment: 3000, limit: 500, meshes: 4000 } as const;
 
 const openedStats = new Map<string, ReturnType<typeof fromMeshDataset>>();
 const statsFromQueria: LoadStats = ({ STATS_DATASET, DATA_GATEWAY: gateway }, waitUntil) => {
@@ -237,7 +242,7 @@ export const makeApp = (
     "/v1/matrix": ["POST"],
     "/v1/stats": ["GET", "HEAD", "POST"],
     "/v1/threshold": ["GET", "HEAD"],
-    "/v1/gaps": ["GET", "HEAD"],
+    "/v1/gaps": ["GET", "HEAD", "POST"],
   };
   app.use("/v1/*", async (c, next) => {
     if (!ACCEPTED[c.req.path]?.includes(c.req.method)) return next();
@@ -664,6 +669,10 @@ export const makeApp = (
       properties: z.object({
         center: Point.optional().openapi({ description: "円のときだけ。中心" }),
         radius_m: z.number().optional().openapi({ description: "円のときだけ。半径 (m)" }),
+        city_code: z.string().optional().openapi({
+          description:
+            "市区町村のときだけ。geometry はその市区町村の 250m メッシュの四角を並べた MultiPolygon",
+        }),
         stats: Stats,
       }),
       source: Source,
@@ -678,6 +687,7 @@ export const makeApp = (
     400: error("問い合わせの誤り"),
     401: error("API キーが無効"),
     403: error("Origin が登録されていない、またはキーが停止している"),
+    404: error("市区町村が見つからない"),
     429: error("回数の上限を超えた"),
     502: error("250m メッシュの表を読めない"),
   };
@@ -762,30 +772,94 @@ export const makeApp = (
     z.object({ type: z.literal("MultiPolygon"), coordinates: z.array(z.array(Ring).min(1)) }),
   ]);
 
-  const StatsRequest = z
-    .object({
-      area: z
-        .union([Geometry, z.object({ type: z.literal("Feature"), geometry: Geometry })])
-        .optional()
-        .openapi({
-          description:
-            "GeoJSON の Polygon か MultiPolygon (Feature に包んでもよい)。各多角形の最初の環を外周、残りを穴とする。環の向きは問わない",
-        }),
-      center: z.object({ lng: Lng, lat: Lat }).optional().openapi({ description: "円の中心" }),
-      radius_m: Radius.optional().openapi({ description: "円の半径 (m)" }),
-      stats: z.array(z.enum(STATS)).min(1).default(["census"]).openapi({
+  /** 範囲。POST /v1/stats と POST /v1/gaps で同じ形で受ける */
+  const AreaRequest = z.object({
+    area: z
+      .union([Geometry, z.object({ type: z.literal("Feature"), geometry: Geometry })])
+      .optional()
+      .openapi({
         description:
-          "census・facilities・meshes から選ぶ。既定は census。中身は GET /v1/stats・到達圏の stats と同じ",
+          "GeoJSON の Polygon か MultiPolygon (Feature に包んでもよい。到達圏の応答もそのまま渡せる)。各多角形の最初の環を外周、残りを穴とする。環の向きは問わない",
       }),
-    })
-    .openapi("StatsRequest");
+    center: z.object({ lng: Lng, lat: Lat }).optional().openapi({ description: "円の中心" }),
+    radius_m: Radius.optional().openapi({ description: "円の半径 (m)" }),
+    city_code: z
+      .string()
+      .regex(/^\d{5}$/, "5 桁の市区町村コードで指定してください")
+      .optional()
+      .openapi({
+        example: "13212",
+        description:
+          "市区町村コード (5 桁の標準地域コード)。中心がその市区町村の町丁目に入る 250m メッシュを範囲にする (境にかかるメッシュは中心のある側にまるごと入れる)。政令指定都市と特別区部 (13100) は区のメッシュを合わせた範囲",
+      }),
+  });
+
+  const StatsRequest = AreaRequest.extend({
+    stats: z.array(z.enum(STATS)).min(1).default(["census"]).openapi({
+      description:
+        "census・facilities・meshes から選ぶ。既定は census。中身は GET /v1/stats・到達圏の stats と同じ",
+    }),
+  }).openapi("StatsRequest");
+
+  type AreaFound =
+    | {
+        polygon: MultiPolygon;
+        /** 市区町村のときのメッシュ */
+        cells?: Cell[];
+        properties: {
+          center?: { lng: number; lat: number };
+          radius_m?: number;
+          city_code?: string;
+        };
+      }
+    | { error: string; notFound?: boolean };
+
+  /** 渡された範囲 (多角形・円・市区町村のどれか 1 つ) を MultiPolygon にする */
+  const areaOf = async (
+    env: Env,
+    { area, center, radius_m, city_code }: z.infer<typeof AreaRequest>,
+    waitUntil?: (p: Promise<unknown>) => void,
+  ): Promise<AreaFound> => {
+    const given = [
+      area !== undefined,
+      center !== undefined || radius_m !== undefined,
+      city_code !== undefined,
+    ];
+    if (given.filter(Boolean).length !== 1 || (given[1] && (!center || radius_m === undefined)))
+      return { error: "area、center と radius_m、city_code のどれか 1 つを渡してください" };
+    if (center && radius_m !== undefined)
+      return {
+        polygon: circle(center.lng, center.lat, radius_m),
+        properties: { center, radius_m },
+      };
+    if (area) {
+      const polygon = toMultiPolygon(area);
+      const reason = tooLarge(polygon);
+      return reason ? { error: reason } : { polygon, properties: {} };
+    }
+    const table = await loadStats(env, waitUntil).catch(unavailable);
+    if (!table.cityMeshes) throw new Unavailable("市区町村のメッシュの表を読めません");
+    const codes = await table.cityMeshes(city_code!).catch(unavailable);
+    if (!codes.length)
+      return { error: `city_code: ${city_code} の 250m メッシュはありません`, notFound: true };
+    if (codes.length > AREA_LIMITS.meshes)
+      return {
+        error: `city_code: 250m メッシュ ${AREA_LIMITS.meshes.toLocaleString()} 個までの市区町村にしてください (${city_code} は ${codes.length.toLocaleString()} 個)`,
+      };
+    return {
+      polygon: meshSquares(codes),
+      cells: codes.map(cellOfCode),
+      properties: { city_code: city_code! },
+    };
+  };
 
   const statsPostRoute = createRoute({
     method: "post",
     path: "/v1/stats",
-    summary: "多角形・円の中の人口・施設",
+    summary: "多角形・円・市区町村の中の人口・施設",
     description: [
-      "area に渡した多角形 (手で描いた範囲、町丁目の境界など)、または center と radius_m の円の中の値を返す。",
+      "area に渡した多角形 (手で描いた範囲、到達圏の geometry など)、center と radius_m の円、city_code の市区町村のどれか 1 つの中の値を返す。",
+      "市区町村は、中心がその市区町村に入る 250m メッシュを丸ごと数える (按分しない)。人口は公表値と 1% ほど違うことがある。",
       `多角形は外接矩形が 250m メッシュ ${AREA_LIMITS.meshes.toLocaleString()} 個 (約 ${Math.round((AREA_LIMITS.meshes * 0.0625) / 10) * 10}km²) まで、頂点は ${AREA_LIMITS.vertices.toLocaleString()} 個まで。`,
       "回数の上限は 1 回の呼び出しで 1 回と数える。",
     ].join(""),
@@ -796,21 +870,15 @@ export const makeApp = (
   });
 
   app.openapi(statsPostRoute, async (c) => {
-    const { area, center, radius_m, stats } = c.req.valid("json");
-    if (center && radius_m !== undefined && !area)
-      return statsFeature(
-        c,
-        circle(center.lng, center.lat, radius_m),
-        stats,
-        { center, radius_m },
-        "no-store",
-      );
-    if (!area || center || radius_m !== undefined)
-      return bad(c, "area か、center と radius_m のどちらか一方を渡してください");
-    const polygon = toMultiPolygon(area);
-    const reason = tooLarge(polygon);
-    if (reason) return bad(c, reason);
-    return statsFeature(c, polygon, stats, {}, "no-store");
+    const { stats, ...input } = c.req.valid("json");
+    const found = await areaOf(c.env, input, waitUntilOf(c));
+    if ("error" in found)
+      return found.notFound
+        ? c.json({ error: { code: "not_found" as const, message: found.error } }, 404, {
+            "Cache-Control": "no-store",
+          })
+        : bad(c, found.error);
+    return statsFeature(c, found.polygon, stats, found.properties, "no-store");
   });
 
   const Threshold = z
@@ -1011,9 +1079,9 @@ export const makeApp = (
     .object({
       industry: z.object({ code: z.string(), name: z.string() }),
       demand: z.enum(DEMANDS),
-      lng: z.number(),
-      lat: z.number(),
-      radius_m: z.number().int(),
+      center: z.object({ lng: z.number(), lat: z.number() }).optional(),
+      radius_m: z.number().optional(),
+      city_code: z.string().optional(),
       catchment_m: z.number().int(),
       min_demand: z.number().int(),
       national: z
@@ -1036,97 +1104,85 @@ export const makeApp = (
     })
     .openapi("Gaps");
 
-  const gapsRoute = createRoute({
-    method: "get",
-    path: "/v1/gaps",
-    summary: "需要に対して店が少ない地域",
-    description: [
-      "地点から radius_m の範囲の 250m メッシュを、需要に対して業種の店が少ない順に並べる (空隙分析)。",
-      "メッシュごとに、中心から catchment_m 以内の需要 (国勢調査の人口・年齢区分・世帯数) と業種の店の数を数え、もう 1 店出したときの 1 店あたりの需要 (需要 ÷ (店の数 + 1)) の大きい順に返す。",
-      "客も店も市区町村の境を越えて数える。需要は住む人だけで、通勤・通学の人や駅の乗降客は入らない。",
-      "店は Queria の poi (自治体の台帳・公的な施設一覧・公式の店舗一覧・Overture Maps を突き合わせたもの) の閉店を除いた店舗・施設。",
-      `radius_m は ${GAP_LIMITS.radius}、catchment_m は ${GAP_LIMITS.catchment} まで。`,
-    ].join(""),
-    request: {
-      query: z.object({
-        lng: z.coerce.number().min(122).max(154).openapi({ example: 139.3952 }),
-        lat: z.coerce.number().min(20).max(46).openapi({ example: 35.6713 }),
-        industry: z
-          .string()
-          .regex(
-            /^(\d{2}|\d{4})$/,
-            "日本標準産業分類の中分類 (2 桁) か細分類 (4 桁) で指定してください",
-          )
-          .openapi({
-            example: "58",
-            description:
-              "日本標準産業分類の中分類 (2 桁) か細分類 (4 桁、平成25年改定)。例: 58 飲食料品小売業、76 飲食店、7671 喫茶店、5891 コンビニエンスストア、7841 一般公衆浴場業、8231 学習塾、83 医療業、85 社会保険・社会福祉・介護事業。細分類は店名や台帳の業種から決まる店だけを数えるので、中分類より少なく数える",
-          }),
-        radius_m: z.coerce.number().int().min(250).max(GAP_LIMITS.radius).default(2000),
-        catchment_m: z.coerce
-          .number()
-          .int()
-          .min(250)
-          .max(GAP_LIMITS.catchment)
-          .default(1000)
-          .openapi({ description: "客が来る範囲とみなす、メッシュの中心からの直線距離 (m)" }),
-        demand: z.enum(DEMANDS).default("population").openapi({
-          description:
-            "需要に使う国勢調査 (令和2年) の値。population: 人口、population_under_15・population_15_64・population_65_over: 年齢区分の人口、households: 世帯数。年齢区分は秘匿のメッシュを含まない",
-        }),
-        min_demand: z.coerce
-          .number()
-          .int()
-          .min(0)
-          .default(500)
-          .openapi({ description: "需要がこれより少ないメッシュは外す" }),
-        limit: z.coerce.number().int().min(1).max(GAP_LIMITS.limit).default(50),
-      }),
-    },
-    responses: {
-      200: { content: { "application/json": { schema: Gaps } }, description: "並べたメッシュ" },
-      400: error("問い合わせの誤り"),
-      401: error("API キーが無効"),
-      403: error("Origin が登録されていない、またはキーが停止している"),
-      404: error("業種が見つからない"),
-      429: error("回数の上限を超えた"),
-      502: error("250m メッシュの表を読めない"),
-    },
+  const Industry = z
+    .string()
+    .regex(/^(\d{2}|\d{4})$/, "日本標準産業分類の中分類 (2 桁) か細分類 (4 桁) で指定してください")
+    .openapi({
+      example: "58",
+      description:
+        "日本標準産業分類の中分類 (2 桁) か細分類 (4 桁、平成25年改定)。例: 58 飲食料品小売業、76 飲食店、7671 喫茶店、5891 コンビニエンスストア、7841 一般公衆浴場業、8231 学習塾、83 医療業、85 社会保険・社会福祉・介護事業。細分類は店名や台帳の業種から決まる店だけを数えるので、中分類より少なく数える",
+    });
+  const Catchment = z.number().int().min(250).max(GAP_LIMITS.catchment).openapi({
+    description: "客が来る範囲とみなす、メッシュの中心からの直線距離 (m)。既定は 1000",
   });
+  const Demand = z.enum(DEMANDS).openapi({
+    description:
+      "需要に使う国勢調査 (令和2年) の値。既定は population。population: 人口、population_under_15・population_15_64・population_65_over: 年齢区分の人口、households: 世帯数。年齢区分は秘匿のメッシュを含まない",
+  });
+  const MinDemand = z
+    .number()
+    .int()
+    .min(0)
+    .openapi({ description: "需要がこれより少ないメッシュは外す。既定は 500" });
+  const Limit = z.number().int().min(1).max(GAP_LIMITS.limit).openapi({ description: "既定は 50" });
 
-  app.openapi(gapsRoute, async (c) => {
-    const q = c.req.valid("query");
-    const unavailable = (e: unknown) => {
-      throw new Unavailable("250m メッシュの表を読めません", { cause: e });
-    };
+  const gapResponses = {
+    200: { content: { "application/json": { schema: Gaps } }, description: "並べたメッシュ" },
+    400: error("問い合わせの誤り"),
+    401: error("API キーが無効"),
+    403: error("Origin が登録されていない、またはキーが停止している"),
+    404: error("業種か市区町村が見つからない"),
+    429: error("回数の上限を超えた"),
+    502: error("250m メッシュの表を読めない"),
+  };
+
+  const GAP_DESCRIPTION = [
+    "範囲の中に中心がある 250m メッシュを、需要に対して業種の店が少ない順に並べる (空隙分析)。",
+    "メッシュごとに、中心から catchment_m 以内の需要 (国勢調査の人口・年齢区分・世帯数) と業種の店の数を数え、もう 1 店出したときの 1 店あたりの需要 (需要 ÷ (店の数 + 1)) の大きい順に返す。",
+    "客も店も範囲と市区町村の境を越えて数える。需要は住む人だけで、通勤・通学の人や駅の乗降客は入らない。",
+    "店は Queria の poi (自治体の台帳・公的な施設一覧・公式の店舗一覧・Overture Maps を突き合わせたもの) の閉店を除いた店舗・施設。",
+    `並べるメッシュは ${GAP_LIMITS.meshes.toLocaleString()} 個、catchment_m は ${GAP_LIMITS.catchment.toLocaleString()} まで。`,
+  ].join("");
+
+  type GapQuery = {
+    industry: string;
+    catchment_m: number;
+    demand: (typeof DEMANDS)[number];
+    min_demand: number;
+    limit: number;
+  };
+
+  const notFound = (c: Context, message: string) =>
+    c.json({ error: { code: "not_found" as const, message } }, 404, {
+      "Cache-Control": "no-store",
+    });
+
+  /** 範囲の中に中心がある 250m メッシュを並べて返す */
+  const gapsIn = async (
+    c: Context<{ Bindings: Env }>,
+    targets: Cell[],
+    q: GapQuery,
+    properties: { center?: { lng: number; lat: number }; radius_m?: number; city_code?: string },
+    cacheControl: string,
+  ) => {
+    if (targets.length > GAP_LIMITS.meshes)
+      return bad(
+        c,
+        `area: 並べる 250m メッシュを ${GAP_LIMITS.meshes.toLocaleString()} 個 (約 ${GAP_LIMITS.meshes * 0.0625}km²) までにしてください (いまは ${targets.length.toLocaleString()} 個)`,
+      );
     const table = await loadGaps(c.env)(waitUntilOf(c)).catch(unavailable);
     const industry = await table.industry(q.industry).catch(unavailable);
-    if (!industry)
-      return c.json(
-        { error: { code: "not_found", message: `industry: ${q.industry} の店はありません` } },
-        404,
-        { "Cache-Control": "no-store" },
-      );
-    const center = { lng: q.lng, lat: q.lat };
-    // 需要は中心が radius_m + catchment_m 以内のメッシュ、店は位置がそこまでにあるので、
-    // 中心がさらに対角線の半分だけ外のメッシュまで読む
-    const codesWithin = (reach: number) =>
-      cellsWithin(center, reach).map((cell) => meshCode(cell, 250));
+    if (!industry) return notFound(c, `industry: ${q.industry} の店はありません`);
+    const codes = catchmentCodes(targets, q.catchment_m);
     const [demand, stores] = await Promise.all([
-      table.demand(codesWithin(q.radius_m + q.catchment_m), q.demand),
-      table.stores(codesWithin(q.radius_m + q.catchment_m + HALF_DIAGONAL_M), q.industry),
+      table.demand(codes, q.demand),
+      table.stores(codes, q.industry),
     ]).catch(unavailable);
     const nationalPerStore = industry.facility_count
       ? industry[q.demand] / industry.facility_count
       : null;
     const ranked = rankGaps(
-      {
-        center,
-        radius: q.radius_m,
-        catchment: q.catchment_m,
-        minDemand: q.min_demand,
-        nationalPerStore,
-      },
+      { targets, catchment: q.catchment_m, minDemand: q.min_demand, nationalPerStore },
       demand,
       stores,
     );
@@ -1134,9 +1190,7 @@ export const makeApp = (
       {
         industry: { code: industry.industry_code, name: industry.industry_name },
         demand: q.demand,
-        lng: q.lng,
-        lat: q.lat,
-        radius_m: q.radius_m,
+        ...properties,
         catchment_m: q.catchment_m,
         min_demand: q.min_demand,
         national: {
@@ -1153,8 +1207,67 @@ export const makeApp = (
         },
       },
       200,
-      { "Cache-Control": "private, max-age=3600" },
+      { "Cache-Control": cacheControl },
     );
+  };
+
+  const gapsGetRoute = createRoute({
+    method: "get",
+    path: "/v1/gaps",
+    summary: "需要に対して店が少ない地域 (円)",
+    description: `地点から radius_m (${GAP_LIMITS.radius.toLocaleString()}m まで) の円を範囲にする。多角形や市区町村コードで範囲を渡すときは POST で呼ぶ。${GAP_DESCRIPTION}`,
+    request: {
+      query: z.object({
+        lng: z.coerce.number().pipe(Lng).openapi({ example: 139.3952 }),
+        lat: z.coerce.number().pipe(Lat).openapi({ example: 35.6713 }),
+        radius_m: z.coerce.number().int().min(250).max(GAP_LIMITS.radius).default(2000),
+        industry: Industry,
+        catchment_m: z.coerce.number().pipe(Catchment).default(1000),
+        demand: Demand.default("population"),
+        min_demand: z.coerce.number().pipe(MinDemand).default(500),
+        limit: z.coerce.number().pipe(Limit).default(50),
+      }),
+    },
+    responses: gapResponses,
+  });
+
+  app.openapi(gapsGetRoute, async (c) => {
+    const { lng, lat, radius_m, ...q } = c.req.valid("query");
+    return gapsIn(
+      c,
+      cellsWithin({ lng, lat }, radius_m),
+      q,
+      { center: { lng, lat }, radius_m },
+      "private, max-age=3600",
+    );
+  });
+
+  const GapsRequest = AreaRequest.extend({
+    industry: Industry,
+    catchment_m: Catchment.default(1000),
+    demand: Demand.default("population"),
+    min_demand: MinDemand.default(500),
+    limit: Limit.default(50),
+  }).openapi("GapsRequest");
+
+  const gapsPostRoute = createRoute({
+    method: "post",
+    path: "/v1/gaps",
+    summary: "需要に対して店が少ない地域 (多角形・円・市区町村)",
+    description: `範囲は POST /v1/stats と同じく、area の多角形 (到達圏の geometry など)、center と radius_m の円、city_code の市区町村のどれか 1 つで渡す。${GAP_DESCRIPTION}回数の上限は 1 回の呼び出しで 1 回と数える。`,
+    request: {
+      body: { content: { "application/json": { schema: GapsRequest } }, required: true },
+    },
+    responses: gapResponses,
+  });
+
+  app.openapi(gapsPostRoute, async (c) => {
+    const { area, center, radius_m, city_code, ...q } = c.req.valid("json");
+    const found = await areaOf(c.env, { area, center, radius_m, city_code }, waitUntilOf(c));
+    if ("error" in found) return found.notFound ? notFound(c, found.error) : bad(c, found.error);
+    // 市区町村はそのメッシュを、円と多角形は中心が範囲に入るメッシュを並べる
+    const targets = found.cells ?? cellsInside(found.polygon);
+    return gapsIn(c, targets, q, found.properties, "no-store");
   });
 
   app.doc31("/openapi.json", {
@@ -1169,7 +1282,7 @@ export const makeApp = (
         "- `POST /v1/matrix`: 出発地から目的地への所要時間をまとめて返す",
         "- `GET /v1/stats`・`POST /v1/stats`: 円や渡した多角形の中の人口・世帯・施設を返す",
         "- `GET /v1/threshold`: 人口などが目標に届く到達圏の分数か円の半径を返す (限界値商圏)",
-        "- `GET /v1/gaps`: 需要に対して業種の店が少ない 250m メッシュを並べて返す",
+        "- `GET /v1/gaps`・`POST /v1/gaps`: 需要に対して業種の店が少ない 250m メッシュを並べて返す",
         "計算は npm の `@queria-io/routing` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
         "API キーを `key` のクエリか `Authorization: Bearer` で渡す。キーは [queria.io](https://queria.io/settings/developer-keys) でログインして発行する。ブラウザから呼ぶときは、呼び出し元の Origin をキーに登録する。",
         `呼び出しの回数の上限は、${RATE_LIMIT}。結果を公開するときは \`source.attribution\` の出典も表示する。`,
@@ -1219,8 +1332,8 @@ export const makeApp = (
     return fail(c, "method_not_allowed", "POST で呼んでください");
   });
   app.all("/v1/gaps", (c) => {
-    c.header("Allow", "GET");
-    return fail(c, "method_not_allowed", "GET で呼んでください");
+    c.header("Allow", "GET, POST");
+    return fail(c, "method_not_allowed", "GET か POST で呼んでください");
   });
   app.notFound((c) => fail(c, "not_found", "見つかりません"));
   return app;

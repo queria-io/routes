@@ -8,6 +8,7 @@ import {
   type HttpOptions,
   httpStore,
   openParquet,
+  readWhere,
   openRef,
   readRows as readParquetRows,
   type RowRange,
@@ -22,6 +23,7 @@ import { Unavailable, versionName } from "./source";
 
 export const MESH_TABLE = "profile.mesh_250m";
 export const FACILITY_TABLE = "profile.mesh_250m_facility";
+export const CITY_TABLE = "profile.mesh_250m_city";
 
 /**
  * 按分して合計する国勢調査の列。応答では census_ を外した名前で返す。年齢は 0〜14・15〜64・65 以上・75 以上・
@@ -96,6 +98,8 @@ export type MeshTable = {
   version: string;
   rows: (codes: string[]) => Promise<MeshRow[]>;
   points: (codes: string[]) => Promise<FacilityPoint[]>;
+  /** 市区町村コードの 250m メッシュ (profile.mesh_250m_city)。テストの表では省いてよい */
+  cityMeshes?: (cityCode: string) => Promise<string[]>;
 };
 
 export type LoadMeshes = (waitUntil?: (p: Promise<unknown>) => void) => Promise<MeshTable>;
@@ -193,6 +197,10 @@ export const meshValuesOf = (shares: MeshShare[], rows: MeshRow[]): MeshValue[] 
   });
 };
 
+/** Parquet のフッターを置く拠点のキャッシュ。Workers の外 (テスト) では使わない */
+const footerCache = () =>
+  typeof caches === "undefined" ? undefined : cacheApiFooterCache(caches.default);
+
 /** 1 次メッシュ (上 4 桁) ごとに分けて書いたファイルの、その 1 次メッシュ。分けていなければ undefined */
 const mesh1Of = (file: DataFile) => /mesh1_code=(\d{4})/.exec(file.key)?.[1];
 
@@ -204,7 +212,7 @@ export const readRows = async <T extends { mesh_code: string }>(
   columns: string[],
   keep: (row: T) => boolean = () => true,
 ): Promise<T[]> => {
-  const cache = typeof caches === "undefined" ? undefined : cacheApiFooterCache(caches.default);
+  const cache = footerCache();
   const wanted = new Set(codes);
   const groups = Map.groupBy(codes, (c) => c.slice(0, 4));
   // ファイルは mesh_code の順に並ぶ。1 次メッシュの中では 2 次メッシュの行・列、3 次メッシュの行の順なので、
@@ -260,6 +268,22 @@ export const fromMeshDataset = (dataset: string, options: HttpOptions = {}): Loa
         if (!codes.length) return [];
         if (!pointFiles) throw new Unavailable(`${FACILITY_TABLE} is missing`);
         return readRows<FacilityPoint>(store, pointFiles, codes, pointColumns);
+      },
+      cityMeshes: async (cityCode) => {
+        const files = tableFiles(v, CITY_TABLE);
+        if (!files) throw new Unavailable(`${CITY_TABLE} is missing`);
+        // city_code の順に並べた表なので、行グループの最小・最大で読む範囲を絞る
+        const rows = await Promise.all(
+          files.map(async (f) =>
+            readWhere<{ mesh_code: string }>(
+              await openParquet(store, f, { cache: footerCache() }),
+              "city_code",
+              cityCode,
+              ["mesh_code"],
+            ),
+          ),
+        );
+        return rows.flat().map((r) => r.mesh_code);
       },
     };
   };

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { boundingMeshes, circle, toMultiPolygon } from "../src/area";
+import { meshCode } from "@queria-io/routing";
+import { boundingMeshes, cellOfCode, circle, meshSquares, toMultiPolygon } from "../src/area";
 import { firstReaching } from "../src/threshold";
 
 const area2 = (ring: [number, number][]) =>
@@ -82,5 +83,14 @@ describe("firstReaching", () => {
     expect(await firstReaching(60, 10, async (s) => s * 10)).toBe(1);
     expect(await firstReaching(60, 601, async (s) => s * 10)).toBeUndefined();
     expect(await firstReaching(60, 600, async (s) => s * 10)).toBe(60);
+  });
+});
+
+describe("cellOfCode and meshSquares", () => {
+  it("turn a 250m mesh code back into its cell and square", () => {
+    const code = "5339242211";
+    expect(meshCode(cellOfCode(code), 250)).toBe(code);
+    const [[ring]] = meshSquares([code]).coordinates;
+    expect(ring).toHaveLength(5);
   });
 });
