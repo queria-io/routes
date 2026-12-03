@@ -1,13 +1,21 @@
 // 到達圏と所要時間の API。地点から徒歩・車で何分で行けるか (来られるか) の範囲を GeoJSON で返し (/v1/isochrone)、
-// 地点から地点への所要時間をまとめて返す (/v1/matrix) (README.md)。
+// 地点から地点への所要時間をまとめて返す (/v1/matrix) (README.md)。円や渡された多角形の中の人口・世帯・施設を返し
+// (/v1/stats)、人口などが目標に届く分数か半径を探す (/v1/threshold)。
 // 計算は @queria-io/routing で、ブラウザで計算するときと同じコード。この Worker は入口として、キーの照合と
 // 経路タイルの読み先だけを持つ。応答は Queria の API で共通の形 (snake_case・source・{"error":{"code","message"}})
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
-import { isochrone, matrix, meshShares } from "@queria-io/routing";
+import {
+  isochrone,
+  isochroneLevels,
+  matrix,
+  meshShares,
+  type MultiPolygon,
+} from "@queria-io/routing";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 
+import { boundingMeshes, circle, toMultiPolygon, vertices } from "./area";
 import { memoryBudget } from "./budget";
 import { checkKey, type KeyService } from "./keys";
 import { fromDataset, type Loaded, Unavailable } from "./source";
@@ -18,9 +26,11 @@ import {
   FACILITY_COLUMNS,
   facilitiesOf,
   fromMeshDataset,
+  type MeshRow,
   type MeshTable,
   meshValuesOf,
 } from "./stats";
+import { cachedRows, firstReaching } from "./threshold";
 
 export type Env = {
   /** 経路タイルのデータセット (handle/name)。data.queria.io/datasets/<DATASET>/ から読む */
@@ -33,7 +43,7 @@ export type Env = {
   KEYS?: KeyService;
 };
 
-const API_VERSION = "0.1.0";
+const API_VERSION = "0.2.0";
 const RATE_LIMIT =
   "無料のキーは 1 分に 300 回・1 日 5 万回、Pro のキーは 1 分に 3,000 回、キーなしは IP アドレスごとに 1 分に 10 回・1 日 100 回まで";
 const ATTRIBUTION = ["© OpenStreetMap contributors", "出典: 国土地理院 (標高タイル)"];
@@ -45,6 +55,17 @@ const FACILITY_ATTRIBUTION = ["© Overture Maps Foundation", "© OpenStreetMap c
 /** stats に指定できるもの。カンマで区切って複数指定できる */
 const STATS = ["census", "facilities", "meshes"] as const;
 type Stat = (typeof STATS)[number];
+
+/** 応答の census の名前 (列から census_ を外したもの)。限界値商圏の target に指定できる */
+const CENSUS_KEYS = CENSUS_COLUMNS.map((c) => c.replace(/^census_/, ""));
+
+/**
+ * 円と多角形の大きさの上限。読む 250m メッシュの数を、車 30 分の到達圏と同じくらいまでに抑える。
+ * 半径 10km の円の外接矩形は 250m メッシュ約 6,400 個、多角形は外接矩形で 20,000 個 (約 1,250km²) まで
+ */
+export const AREA_LIMITS = { radiusM: 10_000, meshes: 20_000, vertices: 20_000 } as const;
+/** 限界値商圏で半径を広げる刻み (m) */
+const RADIUS_STEP = 50;
 
 /**
  * 移動手段ごとの分数の上限と、到達圏を塗るマスの大きさ (度)。車は範囲が広いのでマスを粗くする。
@@ -183,6 +204,8 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   const ACCEPTED: Record<string, string[] | undefined> = {
     "/v1/isochrone": ["GET", "HEAD"],
     "/v1/matrix": ["POST"],
+    "/v1/stats": ["GET", "HEAD", "POST"],
+    "/v1/threshold": ["GET", "HEAD"],
   };
   app.use("/v1/*", async (c, next) => {
     if (!ACCEPTED[c.req.path]?.includes(c.req.method)) return next();
@@ -205,6 +228,56 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     })
     .openapi("Source");
 
+  const Stats = z
+    .object({
+      census: z
+        .object({
+          ...Object.fromEntries(
+            CENSUS_COLUMNS.map((c) => [c.replace(/^census_/, ""), z.number().int()]),
+          ),
+          meshes: z
+            .number()
+            .int()
+            .openapi({ description: "範囲が重なる、人口か世帯のある 250m メッシュの数" }),
+          source: z.lazy(() => Source),
+        })
+        .optional()
+        .openapi({
+          description:
+            "令和2年国勢調査の 250m メッシュ統計を、範囲が重なる面積の割合で按分した合計 (メッシュの中では一様に住むと仮定)。年齢・世帯の種類・外国人の内訳は秘匿のメッシュを含まないので、合計が population・households に届かないことがある。年齢は 0〜14 歳・15〜64 歳・65 歳以上・75 歳以上・85 歳以上・95 歳以上 (65 歳以上は 75 歳以上を含む) で、それぞれ男女別の値がある",
+        }),
+      facilities: z
+        .object({
+          ...Object.fromEntries(FACILITY_COLUMNS.map((c) => [c, z.number().int()])),
+          meshes: z
+            .number()
+            .int()
+            .openapi({ description: "範囲が重なる、施設の件数のある 250m メッシュの数" }),
+          source: z.lazy(() => Source),
+        })
+        .optional()
+        .openapi({
+          description:
+            "範囲の中の Overture Maps の施設の件数。範囲に丸ごと入る 250m メッシュはメッシュの件数を足し、端のメッシュは施設の位置が範囲に入るかで数える。facility_count は全体、ほかは飲食・食料品・買い物・医療・教育",
+        }),
+      meshes: z
+        .array(
+          z.object({
+            mesh_code: z.string(),
+            share: z.number().openapi({ description: "メッシュのうち範囲が覆う面積の割合 (0〜1)" }),
+            population: z.number().int().nullable(),
+            households: z.number().int().nullable(),
+            facilities: z.number().int().nullable(),
+          }),
+        )
+        .optional()
+        .openapi({
+          description:
+            "範囲が重なる 250m メッシュごとの割合と、按分する前のメッシュの値 (人口・世帯・施設の件数)。地図に塗るときに使う。行の無いメッシュは値が null",
+        }),
+    })
+    .openapi("Stats");
+
   const Isochrone = z
     .object({
       type: z.literal("Feature"),
@@ -223,58 +296,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         direction: z.enum(["in", "out"]),
         slope: z.boolean().optional().openapi({ description: "徒歩だけ。坂を入れたか" }),
         walk_speed: z.number().optional().openapi({ description: "徒歩だけ。平らな道の分速 (m)" }),
-        stats: z
-          .object({
-            census: z
-              .object({
-                ...Object.fromEntries(
-                  CENSUS_COLUMNS.map((c) => [c.replace(/^census_/, ""), z.number().int()]),
-                ),
-                meshes: z
-                  .number()
-                  .int()
-                  .openapi({ description: "到達圏が重なる、人口か世帯のある 250m メッシュの数" }),
-                source: z.lazy(() => Source),
-              })
-              .optional()
-              .openapi({
-                description:
-                  "令和2年国勢調査の 250m メッシュ統計を、到達圏が重なる面積の割合で按分した合計 (メッシュの中では一様に住むと仮定)。年齢・世帯の種類・外国人の内訳は秘匿のメッシュを含まないので、合計が population・households に届かないことがある。年齢は 0〜14 歳・15〜64 歳・65 歳以上・75 歳以上・85 歳以上・95 歳以上 (65 歳以上は 75 歳以上を含む) で、それぞれ男女別の値がある",
-              }),
-            facilities: z
-              .object({
-                ...Object.fromEntries(FACILITY_COLUMNS.map((c) => [c, z.number().int()])),
-                meshes: z
-                  .number()
-                  .int()
-                  .openapi({ description: "到達圏が重なる、施設の件数のある 250m メッシュの数" }),
-                source: z.lazy(() => Source),
-              })
-              .optional()
-              .openapi({
-                description:
-                  "到達圏の中の Overture Maps の施設の件数。到達圏に丸ごと入る 250m メッシュはメッシュの件数を足し、端のメッシュは施設の位置が到達圏に入るかで数える。facility_count は全体、ほかは飲食・食料品・買い物・医療・教育",
-              }),
-            meshes: z
-              .array(
-                z.object({
-                  mesh_code: z.string(),
-                  share: z
-                    .number()
-                    .openapi({ description: "メッシュのうち到達圏が覆う面積の割合 (0〜1)" }),
-                  population: z.number().int().nullable(),
-                  households: z.number().int().nullable(),
-                  facilities: z.number().int().nullable(),
-                }),
-              )
-              .optional()
-              .openapi({
-                description:
-                  "到達圏が重なる 250m メッシュごとの割合と、按分する前のメッシュの値 (人口・世帯・施設の件数)。地図に塗るときに使う。行の無いメッシュは値が null",
-              }),
-          })
-          .optional()
-          .openapi({ description: "stats を指定したときだけ返す" }),
+        stats: Stats.optional().openapi({ description: "stats を指定したときだけ返す" }),
         spacing_m: z.number().int().openapi({
           description: "輪郭を引いた格子の間隔 (メートル)。徒歩は 30、車は 50",
         }),
@@ -352,20 +374,24 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     },
   });
 
-  /** 到達圏が重なる 250m メッシュの値を按分して合計する (施設は端のメッシュの点を数える)。指定された stats だけを返す */
+  const unavailable = (e: unknown): never => {
+    throw new Unavailable("250m メッシュの表を読めません", { cause: e });
+  };
+
+  /**
+   * 範囲が重なる 250m メッシュの値を按分して合計する (施設は端のメッシュの点を数える)。指定された stats だけを返す。
+   * rowsOf は限界値商圏で読んだ行を使い回すときに渡す
+   */
   const statsIn = async (
     env: Env,
-    area: Parameters<typeof meshShares>[0],
+    table: MeshTable,
+    area: MultiPolygon,
     asked: Stat[],
-    waitUntil?: (p: Promise<unknown>) => void,
+    rowsOf: (codes: string[]) => Promise<MeshRow[]> = table.rows,
   ) => {
-    const unavailable = (e: unknown) => {
-      throw new Unavailable("250m メッシュの表を読めません", { cause: e });
-    };
-    const table = await loadStats(env, waitUntil).catch(unavailable);
     const shares = meshShares(area, 250);
     const [rows, points] = await Promise.all([
-      table.rows(shares.map((s) => s.code)),
+      rowsOf(shares.map((s) => s.code)),
       asked.includes("facilities") ? table.points(edgeMeshes(shares)) : [],
     ]).catch(unavailable);
     const source = (attribution: string[]) => ({
@@ -386,6 +412,16 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       ...(asked.includes("meshes") && { meshes: meshValuesOf(shares, rows) }),
     };
   };
+
+  /** stats の出典をまとめたもの (応答の最上位の source) */
+  const statsSource = (env: Env, table: MeshTable, asked: Stat[]) => ({
+    dataset: env.STATS_DATASET,
+    version: table.version,
+    attribution: [
+      ...(asked.some((a) => a !== "facilities") ? CENSUS_ATTRIBUTION : []),
+      ...(asked.includes("facilities") ? FACILITY_ATTRIBUTION : []),
+    ],
+  });
 
   app.openapi(isochroneRoute, async (c) => {
     const { lng, lat, minutes, mode, direction, stats, slope, walk_speed } = c.req.valid("query");
@@ -409,7 +445,14 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         direction,
       });
     const geometry = await budget(memoryOf(mode, tileMinutes), compute, waitUntilOf(c));
-    const found = stats.length ? await statsIn(c.env, geometry, stats, waitUntilOf(c)) : undefined;
+    const found = stats.length
+      ? await statsIn(
+          c.env,
+          await loadStats(c.env, waitUntilOf(c)).catch(unavailable),
+          geometry,
+          stats,
+        )
+      : undefined;
     return c.json(
       {
         type: "Feature" as const,
@@ -558,6 +601,349 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     );
   });
 
+  const bad = (c: Context, message: string) =>
+    c.json({ error: { code: "invalid_request" as const, message } }, 400, {
+      "Cache-Control": "no-store",
+    });
+
+  /** stats のクエリ (カンマ区切り)。指定が無ければ fallback */
+  const statsQuery = (fallback: Stat[], description: string) =>
+    z
+      .string()
+      .optional()
+      .transform((v, ctx) => {
+        const asked = v ? [...new Set(v.split(","))] : fallback;
+        const unknown = asked.filter((x) => !(STATS as readonly string[]).includes(x));
+        if (unknown.length) {
+          ctx.addIssue({ code: "custom", message: `${unknown.join(",")} は指定できません` });
+          return z.NEVER;
+        }
+        return asked as Stat[];
+      })
+      .openapi({ type: "string", example: "census,facilities", description });
+
+  const AreaFeature = z
+    .object({
+      type: z.literal("Feature"),
+      geometry: z.object({
+        type: z.literal("MultiPolygon"),
+        coordinates: z.array(z.array(z.array(z.tuple([z.number(), z.number()])))),
+      }),
+      properties: z.object({
+        center: Point.optional().openapi({ description: "円のときだけ。中心" }),
+        radius_m: z.number().optional().openapi({ description: "円のときだけ。半径 (m)" }),
+        stats: Stats,
+      }),
+      source: Source,
+    })
+    .openapi("AreaStats");
+
+  const statsResponses = {
+    200: {
+      content: { "application/geo+json": { schema: AreaFeature } },
+      description: "範囲と、その中の値",
+    },
+    400: error("問い合わせの誤り"),
+    401: error("API キーが無効"),
+    403: error("Origin が登録されていない、またはキーが停止している"),
+    429: error("回数の上限を超えた"),
+    502: error("250m メッシュの表を読めない"),
+  };
+
+  const STATS_DESCRIPTION = `カンマ区切りで指定する。既定は census。census: 範囲の中の人口・男女・年齢区分・世帯の人員と種類 (令和2年国勢調査の 250m メッシュを重なる面積で按分)。facilities: 範囲の中の施設の件数。meshes: 重なる 250m メッシュごとの割合と値。指定しても 1 回と数える`;
+
+  /** 範囲の大きさを確かめる。上限を超えていればその理由 */
+  const tooLarge = (area: MultiPolygon) =>
+    vertices(area) > AREA_LIMITS.vertices
+      ? `area: 頂点は ${AREA_LIMITS.vertices.toLocaleString()} 個までにしてください`
+      : boundingMeshes(area) > AREA_LIMITS.meshes
+        ? `area: 範囲の外接矩形を 250m メッシュ ${AREA_LIMITS.meshes.toLocaleString()} 個 (約 ${Math.round((AREA_LIMITS.meshes * 0.0625) / 10) * 10}km²) までにしてください`
+        : undefined;
+
+  /** 範囲の中の値を Feature にして返す */
+  const statsFeature = async (
+    c: Context<{ Bindings: Env }>,
+    area: MultiPolygon,
+    asked: Stat[],
+    properties: { center?: { lng: number; lat: number }; radius_m?: number },
+    cacheControl: string,
+  ) => {
+    const table = await loadStats(c.env, waitUntilOf(c)).catch(unavailable);
+    const found = await statsIn(c.env, table, area, asked);
+    return c.json(
+      {
+        type: "Feature" as const,
+        geometry: area,
+        properties: { ...properties, stats: found },
+        source: statsSource(c.env, table, asked),
+      },
+      200,
+      { "Content-Type": "application/geo+json", "Cache-Control": cacheControl },
+    );
+  };
+
+  const Lng = z.number().min(122).max(154);
+  const Lat = z.number().min(20).max(46);
+  const Radius = z.number().positive().max(AREA_LIMITS.radiusM);
+
+  const statsGetRoute = createRoute({
+    method: "get",
+    path: "/v1/stats",
+    summary: "円の中の人口・施設",
+    description: [
+      `中心から半径 radius_m (${AREA_LIMITS.radiusM.toLocaleString()}m まで) の円の中の値を返す。`,
+      "円は球面上で中心から 64 方位に半径だけ進んだ点を結んだ多角形。人口と世帯は到達圏の stats と同じく 250m メッシュを重なる面積で按分する。",
+    ].join(""),
+    request: {
+      query: z.object({
+        lng: z.coerce.number().pipe(Lng).openapi({ example: 139.3952 }),
+        lat: z.coerce.number().pipe(Lat).openapi({ example: 35.6713 }),
+        radius_m: z.coerce.number().pipe(Radius).openapi({ example: 1000 }),
+        stats: statsQuery(["census"], STATS_DESCRIPTION),
+      }),
+    },
+    responses: statsResponses,
+  });
+
+  app.openapi(statsGetRoute, async (c) => {
+    const { lng, lat, radius_m, stats } = c.req.valid("query");
+    return statsFeature(
+      c,
+      circle(lng, lat, radius_m),
+      stats,
+      { center: { lng, lat }, radius_m },
+      "private, max-age=3600",
+    );
+  });
+
+  const Position = z
+    .array(z.number())
+    .min(2)
+    .max(3)
+    .refine(([x, y]) => x >= 122 && x <= 154 && y >= 20 && y <= 46, {
+      message: "経度 122〜154・緯度 20〜46 の範囲で渡してください",
+    })
+    .transform(([x, y]): [number, number] => [x, y]);
+  const Ring = z.array(Position).min(4);
+  const Geometry = z.discriminatedUnion("type", [
+    z.object({ type: z.literal("Polygon"), coordinates: z.array(Ring).min(1) }),
+    z.object({ type: z.literal("MultiPolygon"), coordinates: z.array(z.array(Ring).min(1)) }),
+  ]);
+
+  const StatsRequest = z
+    .object({
+      area: z
+        .union([Geometry, z.object({ type: z.literal("Feature"), geometry: Geometry })])
+        .optional()
+        .openapi({
+          description:
+            "GeoJSON の Polygon か MultiPolygon (Feature に包んでもよい)。各多角形の最初の環を外周、残りを穴とする。環の向きは問わない",
+        }),
+      center: z.object({ lng: Lng, lat: Lat }).optional().openapi({ description: "円の中心" }),
+      radius_m: Radius.optional().openapi({ description: "円の半径 (m)" }),
+      stats: z.array(z.enum(STATS)).min(1).default(["census"]).openapi({
+        description:
+          "census・facilities・meshes から選ぶ。既定は census。中身は GET /v1/stats・到達圏の stats と同じ",
+      }),
+    })
+    .openapi("StatsRequest");
+
+  const statsPostRoute = createRoute({
+    method: "post",
+    path: "/v1/stats",
+    summary: "多角形・円の中の人口・施設",
+    description: [
+      "area に渡した多角形 (手で描いた範囲、町丁目の境界など)、または center と radius_m の円の中の値を返す。",
+      `多角形は外接矩形が 250m メッシュ ${AREA_LIMITS.meshes.toLocaleString()} 個 (約 ${Math.round((AREA_LIMITS.meshes * 0.0625) / 10) * 10}km²) まで、頂点は ${AREA_LIMITS.vertices.toLocaleString()} 個まで。`,
+      "回数の上限は 1 回の呼び出しで 1 回と数える。",
+    ].join(""),
+    request: {
+      body: { content: { "application/json": { schema: StatsRequest } }, required: true },
+    },
+    responses: statsResponses,
+  });
+
+  app.openapi(statsPostRoute, async (c) => {
+    const { area, center, radius_m, stats } = c.req.valid("json");
+    if (center && radius_m !== undefined && !area)
+      return statsFeature(
+        c,
+        circle(center.lng, center.lat, radius_m),
+        stats,
+        { center, radius_m },
+        "no-store",
+      );
+    if (!area || center || radius_m !== undefined)
+      return bad(c, "area か、center と radius_m のどちらか一方を渡してください");
+    const polygon = toMultiPolygon(area);
+    const reason = tooLarge(polygon);
+    if (reason) return bad(c, reason);
+    return statsFeature(c, polygon, stats, {}, "no-store");
+  });
+
+  const Threshold = z
+    .object({
+      type: z.literal("Feature"),
+      geometry: z
+        .object({
+          type: z.literal("MultiPolygon"),
+          coordinates: z.array(z.array(z.array(z.tuple([z.number(), z.number()])))),
+        })
+        .openapi({ description: "見つけた分数の到達圏か、半径の円" }),
+      properties: z.object({
+        mode: z.enum(["walk", "car", "circle"]),
+        target: z.string(),
+        value: z.number(),
+        reached: z.boolean().openapi({
+          description:
+            "上限の分数・半径までに目標に届いたか。届かなければ minutes・radius_m は上限で、stats はその範囲の値",
+        }),
+        minutes: z.number().int().optional().openapi({
+          description: "walk・car のとき。target が value 以上になる最小の分数 (1 分刻み)",
+        }),
+        radius_m: z
+          .number()
+          .int()
+          .optional()
+          .openapi({
+            description: `circle のとき。target が value 以上になる最小の半径 (${RADIUS_STEP}m 刻み)`,
+          }),
+        direction: z.enum(["in", "out"]).optional(),
+        slope: z.boolean().optional(),
+        walk_speed: z.number().optional(),
+        stats: Stats,
+      }),
+      source: Source,
+    })
+    .openapi("Threshold");
+
+  const thresholdRoute = createRoute({
+    method: "get",
+    path: "/v1/threshold",
+    summary: "限界値商圏",
+    description: [
+      "地点の周りの人口などが目標の値に届く、最小の分数 (到達圏) か半径 (円) を返す。",
+      "値は stats の census と同じく 250m メッシュを重なる面積で按分した合計で、範囲を広げても減らない。",
+      `徒歩・車は 1 分刻みで、上限は到達圏と同じ (徒歩 ${MODES.walk.maxMinutes} 分、車 ${MODES.car.maxMinutes} 分)。円は ${RADIUS_STEP}m 刻みで ${AREA_LIMITS.radiusM.toLocaleString()}m まで。`,
+      "到達圏の分数は、上限の分数で 1 回探索した結果から輪郭を引き直して比べるので、同じ分数の /v1/isochrone と格子の間隔ほどずれることがある。",
+      "回数の上限は 1 回の呼び出しで 1 回と数える。",
+    ].join(""),
+    request: {
+      query: z.object({
+        lng: z.coerce.number().pipe(Lng).openapi({ example: 139.3952 }),
+        lat: z.coerce.number().pipe(Lat).openapi({ example: 35.6713 }),
+        target: z.enum(CENSUS_KEYS).default("population").openapi({
+          description:
+            "目標にする census の値の名前 (population・households・population_65_over など)。既定は population",
+        }),
+        value: z.coerce.number().positive().openapi({ example: 30000, description: "目標の値" }),
+        mode: z.enum(["walk", "car", "circle"]).default("walk").openapi({
+          description: "walk・car: 到達圏の分数を探す。circle: 円の半径を探す",
+        }),
+        direction: z
+          .enum(["in", "out"])
+          .default("in")
+          .openapi({ description: "walk・car のとき。到達圏と同じ" }),
+        slope: z
+          .enum(["true", "false"])
+          .default("true")
+          .transform((v) => v === "true")
+          .openapi({ type: "boolean", description: "walk のとき。false なら坂を入れない" }),
+        walk_speed: z.coerce
+          .number()
+          .min(WALK_SPEED.min)
+          .max(WALK_SPEED.max)
+          .default(TILE_WALK_SPEED)
+          .openapi({ description: "walk のとき。平らな道の分速 (m)" }),
+        stats: statsQuery(
+          [],
+          "census のほかに返すもの (facilities・meshes) をカンマ区切りで指定する。census は必ず返す",
+        ),
+      }),
+    },
+    responses: {
+      200: {
+        content: { "application/geo+json": { schema: Threshold } },
+        description: "目標に届く範囲",
+      },
+      400: error("問い合わせの誤り"),
+      401: error("API キーが無効"),
+      403: error("Origin が登録されていない、またはキーが停止している"),
+      429: error("回数の上限を超えた"),
+      502: error("経路タイルか 250m メッシュの表を読めない"),
+    },
+  });
+
+  app.openapi(thresholdRoute, async (c) => {
+    const { lng, lat, target, value, mode, direction, slope, walk_speed, stats } =
+      c.req.valid("query");
+    const asked: Stat[] = ["census", ...stats.filter((s) => s !== "census")];
+    const table = await loadStats(c.env, waitUntilOf(c)).catch(unavailable);
+    const rowsOf = cachedRows(table);
+    // 段 (分か、半径の刻み) ごとの範囲。円は計算がいらず、到達圏は searchMinutes 分まで 1 回探索して輪郭だけ引き直す
+    type Levels = { max: number; areaAt: (step: number) => MultiPolygon };
+    const levels = async (searchMinutes: number): Promise<Levels> => {
+      if (mode === "circle")
+        return {
+          max: AREA_LIMITS.radiusM / RADIUS_STEP,
+          areaAt: (step) => circle(lng, lat, step * RADIUS_STEP),
+        };
+      const scale = scaleOf(mode, walk_speed);
+      const loaded = await load(c.env, waitUntilOf(c)).catch((e: unknown) => {
+        throw new Unavailable("経路タイルを読めません", { cause: e });
+      });
+      const drawAt = await budget(
+        memoryOf(mode, searchMinutes),
+        () =>
+          isochroneLevels(loaded.network(profileOf(mode, slope)), {
+            center: { lng, lat },
+            minutes: searchMinutes,
+            spacing: MODES[mode].spacing,
+            direction,
+          }),
+        waitUntilOf(c),
+      );
+      return { max: Math.floor(searchMinutes / scale), areaAt: (step) => drawAt(step * scale) };
+    };
+    const valueAt = (areaAt: Levels["areaAt"]) => async (step: number) => {
+      const shares = meshShares(areaAt(step), 250);
+      const rows = await rowsOf(shares.map((s) => s.code)).catch(unavailable);
+      return censusOf(shares, rows)[target];
+    };
+    // 到達圏は、まず上限の 1/4 の分数まで探索し、そこで届かなければ上限まで探索し直す。目標の多くは短い分数で
+    // 届くので、上限まで探索する手間 (時間は分数の 2 乗ほど) を省ける
+    const maxMinutes = mode === "circle" ? 0 : MODES[mode].maxMinutes;
+    const stages = mode === "circle" ? [0] : [maxMinutes / 4, maxMinutes];
+    const run = async ([first, ...rest]: number[]): Promise<Levels & { step?: number }> => {
+      const found = await levels(first);
+      const step = await firstReaching(found.max, value, valueAt(found.areaAt));
+      return step !== undefined || !rest.length ? { ...found, step } : run(rest);
+    };
+    const { max, areaAt, step } = await run(stages);
+    const area = areaAt(step ?? max);
+    const found = await statsIn(c.env, table, area, asked, rowsOf);
+    return c.json(
+      {
+        type: "Feature" as const,
+        geometry: area,
+        properties: {
+          mode,
+          target,
+          value,
+          reached: step !== undefined,
+          ...(mode === "circle"
+            ? { radius_m: (step ?? max) * RADIUS_STEP }
+            : { minutes: step ?? max, direction }),
+          ...(mode === "walk" && { slope, walk_speed }),
+          stats: found,
+        },
+        source: statsSource(c.env, table, asked),
+      },
+      200,
+      { "Content-Type": "application/geo+json", "Cache-Control": "private, max-age=3600" },
+    );
+  });
+
   app.doc31("/openapi.json", {
     openapi: "3.1.0",
     security: [{ ApiKeyQuery: [] }, { ApiKeyBearer: [] }, {}],
@@ -568,6 +954,8 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         "道路網から到達圏 (地点から徒歩・車で何分で行けるかの範囲) と地点間の所要時間を計算する API。",
         "- `GET /v1/isochrone`: 到達圏を GeoJSON で返す",
         "- `POST /v1/matrix`: 出発地から目的地への所要時間をまとめて返す",
+        "- `GET /v1/stats`・`POST /v1/stats`: 円や渡した多角形の中の人口・世帯・施設を返す",
+        "- `GET /v1/threshold`: 人口などが目標に届く到達圏の分数か円の半径を返す (限界値商圏)",
         "計算は npm の `@queria-io/routing` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
         "API キーを `key` のクエリか `Authorization: Bearer` で渡す。キーは [queria.io](https://queria.io/settings/developer-keys) でログインして発行する。ブラウザから呼ぶときは、呼び出し元の Origin をキーに登録する。",
         `呼び出しの回数の上限は、${RATE_LIMIT}。結果を公開するときは \`source.attribution\` の出典も表示する。`,
@@ -601,6 +989,14 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   app.get("/", (c) => c.redirect("/docs", 302));
   app.get("/docs", (c) => c.html(DOCS_HTML, 200, { "Cache-Control": "public, max-age=3600" }));
   app.all("/v1/isochrone", (c) => {
+    c.header("Allow", "GET");
+    return fail(c, "method_not_allowed", "GET で呼んでください");
+  });
+  app.all("/v1/stats", (c) => {
+    c.header("Allow", "GET, POST");
+    return fail(c, "method_not_allowed", "GET か POST で呼んでください");
+  });
+  app.all("/v1/threshold", (c) => {
     c.header("Allow", "GET");
     return fail(c, "method_not_allowed", "GET で呼んでください");
   });

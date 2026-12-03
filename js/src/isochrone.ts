@@ -135,14 +135,24 @@ function timeGrid(forEach: (visit: Visit) => void, limit: number, center: LngLat
   return { x0, y0, dx, dy, w, h, values };
 }
 
-/** The area from which the center is reached within `minutes` (or reached from it) */
-export async function isochrone(network: Network, options: IsochroneOptions): Promise<MultiPolygon> {
+/**
+ * Searches once up to `options.minutes` and returns a function that draws the area for any minutes
+ * up to that. The areas drawn match `isochrone` with those minutes within a step of the grid (the
+ * grid is laid over the roads reached in the longer search), and nest within each other, so a threshold (the minutes at which the area holds a given population, say) can be found
+ * by trying minutes without searching again
+ */
+export async function isochroneLevels(network: Network, options: IsochroneOptions): Promise<(minutes: number) => MultiPolygon> {
   const { center, minutes, direction = "in", spacing = 30, offRoad = 60 } = options;
   const start = await snap(network, center, direction);
-  if (!start) return { type: "MultiPolygon", coordinates: [] };
+  if (!start) return () => ({ type: "MultiPolygon", coordinates: [] });
   const reached = await search(network, start.origins, minutes, direction);
-  const forEach = await roads(network, reached, start);
+  const grid = timeGrid(await roads(network, reached, start), minutes, center, spacing, offRoad);
   // Grid points out of reach of any road count as a step beyond the limit, so the outline falls
   // between them and the last points reached
-  return contour(timeGrid(forEach, minutes, center, spacing, offRoad), minutes, minutes + offRoad / OFF_ROAD_SPEED);
+  return (limit) => contour(grid, Math.min(limit, minutes), Math.min(limit, minutes) + offRoad / OFF_ROAD_SPEED);
+}
+
+/** The area from which the center is reached within `minutes` (or reached from it) */
+export async function isochrone(network: Network, options: IsochroneOptions): Promise<MultiPolygon> {
+  return (await isochroneLevels(network, options))(options.minutes);
 }
