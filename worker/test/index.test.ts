@@ -365,14 +365,14 @@ describe("other paths", () => {
 describe("hosts", () => {
   it("serves each API on its own host, and both elsewhere", () => {
     expect(apisOf("routing.queria.io")).toEqual(["routing"]);
-    expect(apisOf("area.queria.io")).toEqual(["area"]);
-    expect(apisOf("queria-routing.example.workers.dev")).toEqual(["routing", "area"]);
+    expect(apisOf("analytics.queria.io")).toEqual(["analytics"]);
+    expect(apisOf("queria-routing.example.workers.dev")).toEqual(["routing", "analytics"]);
   });
 
   it("answers 404 for the other API's paths without checking the key", async () => {
     const apis = {
       routing: makeApp(load, loadStats, ["routing"]),
-      area: makeApp(load, loadStats, ["area"]),
+      analytics: makeApp(load, loadStats, ["analytics"]),
     };
     const checks: string[] = [];
     const KEYS = {
@@ -385,11 +385,11 @@ describe("hosts", () => {
       app.request(`${path}lng=${ORIGIN.lng}&lat=${ORIGIN.lat}`, {}, { ...env, KEYS });
 
     expect((await at(apis.routing, "/v1/stats?radius_m=500&")).status).toBe(404);
-    expect((await at(apis.area, "/v1/isochrone?minutes=5&")).status).toBe(404);
+    expect((await at(apis.analytics, "/v1/isochrone?minutes=5&")).status).toBe(404);
     expect(checks).toEqual([]);
     expect((await at(apis.routing, "/v1/isochrone?minutes=5&")).status).toBe(200);
-    expect((await at(apis.area, "/v1/stats?radius_m=500&")).status).toBe(200);
-    expect(checks).toEqual(["routing", "area"]);
+    expect((await at(apis.analytics, "/v1/stats?radius_m=500&")).status).toBe(200);
+    expect(checks).toEqual(["routing", "analytics"]);
   });
 
   it("lists only the host's paths in the OpenAPI document", async () => {
@@ -405,6 +405,6 @@ describe("hosts", () => {
       );
 
     expect(await paths(["routing"])).toEqual(["/v1/isochrone", "/v1/matrix"]);
-    expect(await paths(["area"])).toEqual(["/v1/stats", "/v1/threshold"]);
+    expect(await paths(["analytics"])).toEqual(["/v1/stats", "/v1/threshold"]);
   });
 });

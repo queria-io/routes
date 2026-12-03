@@ -1,7 +1,7 @@
 // 2 つの API を 1 つの Worker で受け、ホストで振り分ける (README.md)。
 // routing.queria.io は到達圏と所要時間の API。地点から徒歩・車で何分で行けるか (来られるか) の範囲を GeoJSON で返し
 // (/v1/isochrone)、地点から地点への所要時間をまとめて返す (/v1/matrix)。
-// area.queria.io は地域の集計の API。円や渡された多角形の中の人口・世帯・施設を返し (/v1/stats)、
+// analytics.queria.io は範囲の中の集計の API。円や渡された多角形の中の人口・世帯・施設を返し (/v1/stats)、
 // 人口などが目標に届く分数か半径を探す (/v1/threshold)。
 // 計算は @queria-io/routing で、ブラウザで計算するときと同じコード。この Worker は入口として、キーの照合と
 // 経路タイルの読み先だけを持つ。応答は Queria の API で共通の形 (snake_case・source・{"error":{"code","message"}})
@@ -53,10 +53,10 @@ export const APIS = {
     title: "Queria Routing",
     version: "0.2.0",
   },
-  area: {
-    host: "area.queria.io",
+  analytics: {
+    host: "analytics.queria.io",
     paths: ["/v1/stats", "/v1/threshold"],
-    title: "Queria Area",
+    title: "Queria Analytics",
     version: "0.1.0",
   },
 } as const;
@@ -201,7 +201,7 @@ const fromQueria: Load = ({ DATASET, DATA_GATEWAY: gateway }, waitUntil) => {
 export const makeApp = (
   load: Load,
   loadStats: LoadStats = statsFromQueria,
-  apis: Api[] = ["routing", "area"],
+  apis: Api[] = ["routing", "analytics"],
 ) => {
   const waitUntilOf = (c: Context) => {
     try {
@@ -987,7 +987,7 @@ export const makeApp = (
       "- `POST /v1/matrix`: 出発地から目的地への所要時間をまとめて返す",
       "計算は npm の `@queria-io/routing` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
     ],
-    area: [
+    analytics: [
       "円・多角形・到達圏の中の人口・世帯・施設を、令和2年国勢調査の 250m メッシュ統計と施設の位置から集計する API。",
       "- `GET /v1/stats`・`POST /v1/stats`: 円や渡した多角形の中の人口・世帯・施設を返す",
       "- `GET /v1/threshold`: 人口などが目標に届く到達圏の分数か円の半径を返す (限界値商圏)",
