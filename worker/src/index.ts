@@ -1150,7 +1150,7 @@ export const makeApp = (
   };
 
   const SATURATION_DESCRIPTION = [
-    "範囲の中に中心がある 250m メッシュを、需要に対して業種の店が少ない順 (小売飽和度指数の大きい順) に並べる。",
+    "範囲の中に中心がある 250m メッシュを、需要に対して業種の店・施設が少ない順 (飽和度の低い順) に並べる。店に限らず、医療・介護・教育などの施設も業種で選べる。",
     "メッシュごとに、中心から catchment_m 以内の需要 (国勢調査の人口・年齢区分・世帯数) と業種の店の数を数え、もう 1 店出したときの 1 店あたりの需要 (需要 ÷ (店の数 + 1)) の大きい順に返す。",
     "客も店も範囲と市区町村の境を越えて数える。需要は住む人だけで、通勤・通学の人や駅の乗降客は入らない。",
     "店は Queria の poi (自治体の台帳・公的な施設一覧・公式の店舗一覧・Overture Maps を突き合わせたもの) の閉店を除いた店舗・施設。",
@@ -1227,7 +1227,7 @@ export const makeApp = (
   const saturationGetRoute = createRoute({
     method: "get",
     path: "/v1/saturation",
-    summary: "小売飽和度: 需要に対して店が少ない地域 (円)",
+    summary: "飽和度: 需要に対して店・施設が少ない地域 (円)",
     description: `地点から radius_m (${SATURATION_LIMITS.radius.toLocaleString()}m まで) の円を範囲にする。多角形や市区町村コードで範囲を渡すときは POST で呼ぶ。${SATURATION_DESCRIPTION}`,
     request: {
       query: z.object({
@@ -1266,7 +1266,7 @@ export const makeApp = (
   const saturationPostRoute = createRoute({
     method: "post",
     path: "/v1/saturation",
-    summary: "小売飽和度: 需要に対して店が少ない地域 (多角形・円・市区町村)",
+    summary: "飽和度: 需要に対して店・施設が少ない地域 (多角形・円・市区町村)",
     description: `範囲は POST /v1/stats と同じく、area の多角形 (到達圏の geometry など)、center と radius_m の円、city_code の市区町村のどれか 1 つで渡す。${SATURATION_DESCRIPTION}回数の上限は 1 回の呼び出しで 1 回と数える。`,
     request: {
       body: { content: { "application/json": { schema: SaturationRequest } }, required: true },
@@ -1295,7 +1295,7 @@ export const makeApp = (
         "- `POST /v1/matrix`: 出発地から目的地への所要時間をまとめて返す",
         "- `GET /v1/stats`・`POST /v1/stats`: 円や渡した多角形の中の人口・世帯・施設を返す",
         "- `GET /v1/threshold`: 人口などが目標に届く到達圏の分数か円の半径を返す (限界値商圏)",
-        "- `GET /v1/saturation`・`POST /v1/saturation`: 需要に対して業種の店が少ない 250m メッシュを小売飽和度の順に並べて返す",
+        "- `GET /v1/saturation`・`POST /v1/saturation`: 需要に対して業種の店・施設が少ない (飽和度の低い) 250m メッシュを並べて返す",
         "計算は npm の `@queria-io/routing` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
         "API キーを `key` のクエリか `Authorization: Bearer` で渡す。キーは [queria.io](https://queria.io/settings/developer-keys) でログインして発行する。ブラウザから呼ぶときは、呼び出し元の Origin をキーに登録する。",
         `呼び出しの回数の上限は、${RATE_LIMIT}。結果を公開するときは \`source.attribution\` の出典も表示する。`,

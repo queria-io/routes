@@ -132,7 +132,7 @@ curl -X POST "https://routing.queria.io/v1/matrix?key=qa_..." -H "Content-Type: 
 
 測り方: 関東の OpenStreetMap（openstreetmap.fr の抽出）から経路タイルを作り、`js/bench/matrix.ts` で新宿駅の周りに地点を置いて流しました。
 
-需要に対して店が少ない地域は `GET /v1/saturation` で返します。並べる値は、小売の立地分析で使われる小売飽和度指数（需要 ÷ 店の量。大きいほど店が足りない）と同じ考え方です。
+需要に対して店が少ない地域は `GET /v1/saturation` で返します。業種は小売に限らず、飲食・医療・介護・教育などの施設も選べます。並べる値は 1 店あたりの需要で、大きいほど需要に対して店や施設が足りない（飽和度が低い）地域です。
 
 ```bash
 curl "https://routing.queria.io/v1/saturation?lng=139.3952&lat=35.6713&industry=58&radius_m=3000&catchment_m=1000&key=qa_..."
