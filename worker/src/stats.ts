@@ -4,6 +4,7 @@
 // 点が到達圏に入るかで数える
 import {
   cacheApiFooterCache,
+  type Condition,
   type DataFile,
   type HttpOptions,
   httpStore,
@@ -194,12 +195,21 @@ export const meshValuesOf = (shares: MeshShare[], rows: MeshRow[]): MeshValue[] 
 /** 1 次メッシュ (上 4 桁) ごとに分けて書いたファイルの、その 1 次メッシュ。分けていなければ undefined */
 const mesh1Of = (file: DataFile) => /mesh1_code=(\d{4})/.exec(file.key)?.[1];
 
+/**
+ * 読む行グループの絞り方。メッシュの表は到達圏が重なるメッシュをほぼ全部読むので、最小から最大までの範囲 (span) で読む。
+ * 施設の点は端のメッシュだけを読み、端は輪になってコードの順に散らばるので、コードのどれかを含む行グループ (each) だけを読む
+ */
+type Pick = "span" | "each";
+const conditionOf = (pick: Pick, sorted: string[]): Condition =>
+  pick === "each" ? { in: sorted } : { gte: sorted[0], lte: sorted.at(-1)! };
+
 /** 1 次メッシュごとに分けて mesh_code の順に並べた表から、メッシュコードの行を読む */
 const readRows = async <T extends { mesh_code: string }>(
   store: Store,
   files: DataFile[],
   codes: string[],
   columns: string[],
+  pick: Pick,
 ): Promise<T[]> => {
   const cache = typeof caches === "undefined" ? undefined : cacheApiFooterCache(caches.default);
   const wanted = new Set(codes);
@@ -210,7 +220,7 @@ const readRows = async <T extends { mesh_code: string }>(
     const rows = await readWhere<T>(
       await openParquet(store, file, { cache }),
       "mesh_code",
-      { gte: sorted[0], lte: sorted.at(-1)! },
+      conditionOf(pick, sorted),
       columns,
     );
     return rows.filter((r) => wanted.has(r.mesh_code));
@@ -240,11 +250,11 @@ export const fromMeshDataset = (dataset: string, options: HttpOptions = {}): Loa
     return {
       version: versionName(v, dataset.split("/").at(-1)!),
       rows: async (codes) =>
-        codes.length ? readRows<MeshRow>(store, meshFiles, codes, meshColumns) : [],
+        codes.length ? readRows<MeshRow>(store, meshFiles, codes, meshColumns, "span") : [],
       points: async (codes) => {
         if (!codes.length) return [];
         if (!pointFiles) throw new Unavailable(`${FACILITY_TABLE} is missing`);
-        return readRows<FacilityPoint>(store, pointFiles, codes, pointColumns);
+        return readRows<FacilityPoint>(store, pointFiles, codes, pointColumns, "each");
       },
     };
   };
