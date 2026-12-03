@@ -70,6 +70,16 @@ export const assetSource = (store: Store, sha256: string, cache?: RangeCache): S
 });
 
 /**
+ * data.queria.io の読み方。本番は data-gateway へのサービスバインディング (entrypoint は Internal) で読み、名乗らない。
+ * セルフホストと手元はふつうの fetch で公開の URL を読み、Queria の API トークン (任意) があれば名乗って
+ * data.queria.io の上限をトークンごとにする
+ */
+export const httpOptionsOf = (gateway?: Fetcher, token?: string): HttpOptions =>
+  gateway
+    ? { fetch: (input, init) => gateway.fetch(input, init) }
+    : { headers: token ? { Authorization: `Bearer ${token}` } : {} };
+
+/**
  * データセット (handle/name) の main を開き、移動手段の道路網を返す関数を作る。開いたバージョンと
  * アーカイブの一覧は覚えておき、waitUntil で refs を読み直す
  */

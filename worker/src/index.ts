@@ -18,7 +18,7 @@ import { HTTPException } from "hono/http-exception";
 import { boundingMeshes, circle, toMultiPolygon, vertices } from "./area";
 import { memoryBudget } from "./budget";
 import { checkKey, type KeyService } from "./keys";
-import { fromDataset, type Loaded, Unavailable } from "./source";
+import { fromDataset, httpOptionsOf, type Loaded, Unavailable } from "./source";
 import {
   CENSUS_COLUMNS,
   censusOf,
@@ -37,9 +37,11 @@ export type Env = {
   DATASET: string;
   /** stats の 250m メッシュのデータセット (handle/name)。profile.mesh_250m と profile.mesh_250m_facility を読む (src/stats.ts) */
   STATS_DATASET: string;
+  /** Queria の API トークン (任意、secret)。DATA_GATEWAY が無いとき (セルフホスト) に名乗り、data.queria.io の上限をトークンごとにする */
+  QUERIA_TOKEN?: string;
   /** data.queria.io (Queria の data-gateway)。無ければふつうの fetch で読む */
   DATA_GATEWAY?: Fetcher;
-  /** API キーの照合と回数の上限 (src/keys.ts)。無ければ照合しない (テスト・手元) */
+  /** API キーの照合と回数の上限 (src/keys.ts)。無ければ照合しない (セルフホスト・テスト・手元) */
   KEYS?: KeyService;
 };
 
@@ -147,23 +149,23 @@ export type Load = (env: Env, waitUntil?: (p: Promise<unknown>) => void) => Prom
 export type LoadStats = (env: Env, waitUntil?: (p: Promise<unknown>) => void) => Promise<MeshTable>;
 
 const openedStats = new Map<string, ReturnType<typeof fromMeshDataset>>();
-const statsFromQueria: LoadStats = ({ STATS_DATASET, DATA_GATEWAY: gateway }, waitUntil) => {
+const statsFromQueria: LoadStats = (env, waitUntil) => {
+  const { STATS_DATASET } = env;
   const open =
     openedStats.get(STATS_DATASET) ??
-    fromMeshDataset(STATS_DATASET, {
-      fetch: gateway ? (input, init) => gateway.fetch(input, init) : fetch,
-    });
+    fromMeshDataset(STATS_DATASET, httpOptionsOf(env.DATA_GATEWAY, env.QUERIA_TOKEN));
   openedStats.set(STATS_DATASET, open);
   return open(waitUntil);
 };
 
 /** データセットごとに開いたものを isolate の中で使い回す */
 const opened = new Map<string, ReturnType<typeof fromDataset>>();
-const fromQueria: Load = ({ DATASET, DATA_GATEWAY: gateway }, waitUntil) => {
+const fromQueria: Load = (env, waitUntil) => {
+  const { DATASET } = env;
   const open =
     opened.get(DATASET) ??
     fromDataset(DATASET, {
-      fetch: gateway ? (input, init) => gateway.fetch(input, init) : fetch,
+      ...httpOptionsOf(env.DATA_GATEWAY, env.QUERIA_TOKEN),
       cache: caches.default,
     });
   opened.set(DATASET, open);

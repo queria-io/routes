@@ -6,7 +6,7 @@
 - `docs/accuracy.md`: 到達圏の形と所要時間を Valhalla と、`stats=census` の人口を町丁目の按分と比較した結果
 - `build/`: OpenStreetMap の抽出（`.osm.pbf`）から経路タイルを作る Python のスクリプト
 - `js/`: 経路タイルを読んで到達圏を計算する TypeScript のライブラリ（npm `@queria-io/routing`）
-- `worker/`: 到達圏・所要時間・範囲の中の統計の API（`routing.queria.io/v1/isochrone`・`/v1/matrix`・`/v1/stats`・`/v1/threshold`）。Cloudflare Workers で `js/` のライブラリを呼ぶ
+- `worker/`: 到達圏・所要時間・範囲の中の統計の API（`routing.queria.io/v1/isochrone`・`/v1/matrix`・`/v1/stats`・`/v1/threshold`）。Cloudflare Workers で `js/` のライブラリを呼ぶ。自分の Cloudflare アカウントでも動かせる（[セルフホスト](#セルフホスト)）
 - 直下: 日本の経路タイルを Queria のデータセット `routing` として公開するビルド（`main.py`・`models/`・`tabledoc.yml`）。毎月 `.github/workflows/sync.yml` が OpenStreetMap の日本の抽出から作り直す
 
 ## 使い方
@@ -152,6 +152,26 @@ git clone https://github.com/queria-io/dataset-shared.git shared
 uv sync
 OSM_PBF=japan-latest.osm.pbf scripts/build.sh
 ```
+
+## セルフホスト
+
+自分の Cloudflare アカウントの Worker として、同じ API（`worker/`）を動かせます。Node.js と pnpm を使います。
+
+```bash
+cd js
+pnpm install
+cd ../worker
+pnpm install
+npx wrangler login
+pnpm self-host
+```
+
+`https://routing.<アカウントのサブドメイン>.workers.dev` で API が動きます。設定は [`worker/wrangler.self-host.jsonc`](worker/wrangler.self-host.jsonc) にあります。
+
+- 経路タイル（`queria/routing`）と、`stats` が読む 250m メッシュの表（`queria/area_profile`）は、Queria が公開しているデータセットを `https://data.queria.io/datasets/` から HTTP の Range で読みます。データのコピーもバケットも要りません。Queria の更新にそのまま追従します
+- data.queria.io の上限は IP アドレスごとに 1 分 300 回のデータファイルの読みです。足りないときは、Queria の API トークン（`qk_`）を secret の `QUERIA_TOKEN` に入れます（`npx wrangler secret put QUERIA_TOKEN -c wrangler.self-host.jsonc`）。上限がトークンごとに 1 分 3,000 回になります
+- API キーの照合と回数の上限は付けていません。外に公開するときは、Cloudflare の WAF のレート制限などで上限をかけます
+- 入力の座標は Queria に送られません。ただし Queria はファイルのどの範囲が読まれたかを受け取るので、そこからおおよその位置が分かります
 
 ## 開発
 
