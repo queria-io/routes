@@ -6,9 +6,13 @@
   "alias": { "@queria-io/routing": "../js/src/index.ts" },
   "compatibility_date": "2025-12-01",
   "account_id": "57c6a116efc637fc3f21d0affea15508",
-  // routing.queria.io で出す。workers.dev は計測用に残す
+  // routing.queria.io (到達圏・所要時間) と area.queria.io (地域の集計) で出し、ホストで振り分ける (src/index.ts の APIS)。
+  // workers.dev は両方を受け、計測用に残す
   "workers_dev": true,
-  "routes": [{ "pattern": "routing.queria.io", "custom_domain": true }],
+  "routes": [
+    { "pattern": "routing.queria.io", "custom_domain": true },
+    { "pattern": "area.queria.io", "custom_domain": true },
+  ],
   "preview_urls": true,
   "vars": {
     // 経路タイルのデータセット。data.queria.io/datasets/queria/routing/ の refs/heads/main が指すバージョンを読む (src/source.ts)

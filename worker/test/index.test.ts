@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { memoryNetwork, twoWay } from "../../js/test/fixture";
 import { meshCell, meshCode } from "@queria-io/routing";
-import { type Load, type LoadStats, makeApp } from "../src/index";
+import { type Api, apisOf, type Load, type LoadStats, makeApp } from "../src/index";
 
 /** 東西に 100m おきの 40 個の節点を結ぶ道。徒歩で 1 区間 75 秒 (分速 80m) */
 const ORIGIN = { lng: 139.4385, lat: 35.7108 };
@@ -359,5 +359,52 @@ describe("other paths", () => {
 
     expect(res.status).toBe(404);
     expect(checked).toBe(false);
+  });
+});
+
+describe("hosts", () => {
+  it("serves each API on its own host, and both elsewhere", () => {
+    expect(apisOf("routing.queria.io")).toEqual(["routing"]);
+    expect(apisOf("area.queria.io")).toEqual(["area"]);
+    expect(apisOf("queria-routing.example.workers.dev")).toEqual(["routing", "area"]);
+  });
+
+  it("answers 404 for the other API's paths without checking the key", async () => {
+    const apis = {
+      routing: makeApp(load, loadStats, ["routing"]),
+      area: makeApp(load, loadStats, ["area"]),
+    };
+    const checks: string[] = [];
+    const KEYS = {
+      check: async ({ api }: { api: string }) => (
+        checks.push(api),
+        { ok: true as const, tier: "free" as const }
+      ),
+    };
+    const at = (app: ReturnType<typeof makeApp>, path: string) =>
+      app.request(`${path}lng=${ORIGIN.lng}&lat=${ORIGIN.lat}`, {}, { ...env, KEYS });
+
+    expect((await at(apis.routing, "/v1/stats?radius_m=500&")).status).toBe(404);
+    expect((await at(apis.area, "/v1/isochrone?minutes=5&")).status).toBe(404);
+    expect(checks).toEqual([]);
+    expect((await at(apis.routing, "/v1/isochrone?minutes=5&")).status).toBe(200);
+    expect((await at(apis.area, "/v1/stats?radius_m=500&")).status).toBe(200);
+    expect(checks).toEqual(["routing", "area"]);
+  });
+
+  it("lists only the host's paths in the OpenAPI document", async () => {
+    const paths = async (apis: Api[]) =>
+      Object.keys(
+        (
+          (await (
+            await makeApp(load, loadStats, apis).request("/openapi.json", {}, env)
+          ).json()) as {
+            paths: object;
+          }
+        ).paths,
+      );
+
+    expect(await paths(["routing"])).toEqual(["/v1/isochrone", "/v1/matrix"]);
+    expect(await paths(["area"])).toEqual(["/v1/stats", "/v1/threshold"]);
   });
 });

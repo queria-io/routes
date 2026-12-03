@@ -1,6 +1,8 @@
-// 到達圏と所要時間の API。地点から徒歩・車で何分で行けるか (来られるか) の範囲を GeoJSON で返し (/v1/isochrone)、
-// 地点から地点への所要時間をまとめて返す (/v1/matrix) (README.md)。円や渡された多角形の中の人口・世帯・施設を返し
-// (/v1/stats)、人口などが目標に届く分数か半径を探す (/v1/threshold)。
+// 2 つの API を 1 つの Worker で受け、ホストで振り分ける (README.md)。
+// routing.queria.io は到達圏と所要時間の API。地点から徒歩・車で何分で行けるか (来られるか) の範囲を GeoJSON で返し
+// (/v1/isochrone)、地点から地点への所要時間をまとめて返す (/v1/matrix)。
+// area.queria.io は地域の集計の API。円や渡された多角形の中の人口・世帯・施設を返し (/v1/stats)、
+// 人口などが目標に届く分数か半径を探す (/v1/threshold)。
 // 計算は @queria-io/routing で、ブラウザで計算するときと同じコード。この Worker は入口として、キーの照合と
 // 経路タイルの読み先だけを持つ。応答は Queria の API で共通の形 (snake_case・source・{"error":{"code","message"}})
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
@@ -43,7 +45,33 @@ export type Env = {
   KEYS?: KeyService;
 };
 
-const API_VERSION = "0.2.0";
+/** ホストごとの API。道 (パス) はどちらかの API に属し、属さないホストでは 404 を返す */
+export const APIS = {
+  routing: {
+    host: "routing.queria.io",
+    paths: ["/v1/isochrone", "/v1/matrix"],
+    title: "Queria Routing",
+    version: "0.2.0",
+  },
+  area: {
+    host: "area.queria.io",
+    paths: ["/v1/stats", "/v1/threshold"],
+    title: "Queria Area",
+    version: "0.1.0",
+  },
+} as const;
+export type Api = keyof typeof APIS;
+
+/** 道 (パス) の属する API */
+const apiOf = (path: string): Api | undefined =>
+  (Object.keys(APIS) as Api[]).find((api) => (APIS[api].paths as readonly string[]).includes(path));
+
+/** ホストで受ける API。本番の 2 つのホスト以外 (workers.dev・プレビュー・手元) は両方を受ける */
+export const apisOf = (host: string): Api[] => {
+  const all = Object.keys(APIS) as Api[];
+  const served = all.filter((api) => APIS[api].host === host);
+  return served.length > 0 ? served : all;
+};
 const RATE_LIMIT =
   "無料のキーは 1 分に 300 回・1 日 5 万回、Pro のキーは 1 分に 3,000 回、キーなしは IP アドレスごとに 1 分に 10 回・1 日 100 回まで";
 const ATTRIBUTION = ["© OpenStreetMap contributors", "出典: 国土地理院 (標高タイル)"];
@@ -170,7 +198,11 @@ const fromQueria: Load = ({ DATASET, DATA_GATEWAY: gateway }, waitUntil) => {
   return open(waitUntil);
 };
 
-export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
+export const makeApp = (
+  load: Load,
+  loadStats: LoadStats = statsFromQueria,
+  apis: Api[] = ["routing", "area"],
+) => {
   const waitUntilOf = (c: Context) => {
     try {
       const ctx = c.executionCtx;
@@ -207,9 +239,12 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     "/v1/stats": ["GET", "HEAD", "POST"],
     "/v1/threshold": ["GET", "HEAD"],
   };
+  // このホストで受けない API の道は、照合せずに 404 を返す
   app.use("/v1/*", async (c, next) => {
-    if (!ACCEPTED[c.req.path]?.includes(c.req.method)) return next();
-    const checked = await checkKey(c.env.KEYS, "routing", c.req.raw);
+    const api = apiOf(c.req.path);
+    if (api && !apis.includes(api)) return fail(c, "not_found", "見つかりません");
+    if (!api || !ACCEPTED[c.req.path]?.includes(c.req.method)) return next();
+    const checked = await checkKey(c.env.KEYS, api, c.req.raw);
     if (!checked.ok) return fail(c, checked.code, checked.message);
     return next();
   });
@@ -944,24 +979,43 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     );
   });
 
-  app.doc31("/openapi.json", {
-    openapi: "3.1.0",
-    security: [{ ApiKeyQuery: [] }, { ApiKeyBearer: [] }, {}],
-    info: {
-      title: "Queria Routing",
-      version: API_VERSION,
-      description: [
-        "道路網から到達圏 (地点から徒歩・車で何分で行けるかの範囲) と地点間の所要時間を計算する API。",
-        "- `GET /v1/isochrone`: 到達圏を GeoJSON で返す",
-        "- `POST /v1/matrix`: 出発地から目的地への所要時間をまとめて返す",
-        "- `GET /v1/stats`・`POST /v1/stats`: 円や渡した多角形の中の人口・世帯・施設を返す",
-        "- `GET /v1/threshold`: 人口などが目標に届く到達圏の分数か円の半径を返す (限界値商圏)",
-        "計算は npm の `@queria-io/routing` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
-        "API キーを `key` のクエリか `Authorization: Bearer` で渡す。キーは [queria.io](https://queria.io/settings/developer-keys) でログインして発行する。ブラウザから呼ぶときは、呼び出し元の Origin をキーに登録する。",
-        `呼び出しの回数の上限は、${RATE_LIMIT}。結果を公開するときは \`source.attribution\` の出典も表示する。`,
-        "`info.version` はセマンティックバージョニングで付ける。1.0.0 より前は互換性を約束しない。",
-      ].join("\n\n"),
-    },
+  // 仕様書はこのホストで受ける API の道だけを載せる
+  const SUMMARIES: Record<Api, string[]> = {
+    routing: [
+      "道路網から到達圏 (地点から徒歩・車で何分で行けるかの範囲) と地点間の所要時間を計算する API。",
+      "- `GET /v1/isochrone`: 到達圏を GeoJSON で返す",
+      "- `POST /v1/matrix`: 出発地から目的地への所要時間をまとめて返す",
+      "計算は npm の `@queria-io/routing` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
+    ],
+    area: [
+      "円・多角形・到達圏の中の人口・世帯・施設を、令和2年国勢調査の 250m メッシュ統計と施設の位置から集計する API。",
+      "- `GET /v1/stats`・`POST /v1/stats`: 円や渡した多角形の中の人口・世帯・施設を返す",
+      "- `GET /v1/threshold`: 人口などが目標に届く到達圏の分数か円の半径を返す (限界値商圏)",
+    ],
+  };
+  const title = apis.map((api) => APIS[api].title).join(" / ");
+  app.get("/openapi.json", (c) => {
+    const doc = app.getOpenAPI31Document({
+      openapi: "3.1.0",
+      security: [{ ApiKeyQuery: [] }, { ApiKeyBearer: [] }, {}],
+      info: {
+        title,
+        version: APIS[apis[0] ?? "routing"].version,
+        description: [
+          ...apis.flatMap((api) => SUMMARIES[api]),
+          "API キーを `key` のクエリか `Authorization: Bearer` で渡す。キーは [queria.io](https://queria.io/settings/developer-keys) でログインして発行する。ブラウザから呼ぶときは、呼び出し元の Origin をキーに登録する。",
+          `呼び出しの回数の上限は、${RATE_LIMIT}。結果を公開するときは \`source.attribution\` の出典も表示する。`,
+          "`info.version` はセマンティックバージョニングで付ける。1.0.0 より前は互換性を約束しない。",
+        ].join("\n\n"),
+      },
+    });
+    const paths = Object.fromEntries(
+      Object.entries(doc.paths ?? {}).filter(([path]) => {
+        const api = apiOf(path);
+        return api !== undefined && apis.includes(api);
+      }),
+    );
+    return c.json({ ...doc, paths });
   });
   app.openAPIRegistry.registerComponent("securitySchemes", "ApiKeyQuery", {
     type: "apiKey",
@@ -978,7 +1032,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Queria Routing API</title>
+  <title>${title} API</title>
   </head>
   <body>
   <script id="api-reference" data-url="/openapi.json"></script>
@@ -1008,4 +1062,16 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   return app;
 };
 
-export default makeApp(fromQueria, statsFromQueria);
+/** ホストごとの app。isolate の中で使い回す */
+const apps = new Map<string, ReturnType<typeof makeApp>>();
+const appOf = (host: string) => {
+  const apis = apisOf(host);
+  const app = apps.get(apis.join()) ?? makeApp(fromQueria, statsFromQueria, apis);
+  apps.set(apis.join(), app);
+  return app;
+};
+
+export default {
+  fetch: (request: Request, env: Env, ctx: ExecutionContext) =>
+    appOf(new URL(request.url).hostname).fetch(request, env, ctx),
+} satisfies ExportedHandler<Env>;
