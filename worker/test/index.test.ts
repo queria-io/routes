@@ -225,6 +225,7 @@ const east = (m: number) => ({
 
 type MatrixBody = {
   minutes: (number | null)[][];
+  distance_m: (number | null)[][];
   slope?: boolean;
   walk_speed?: number;
   sources: ({ lng: number; lat: number; distance_m: number } | null)[];
@@ -245,6 +246,13 @@ describe("POST /v1/matrix", () => {
       [5.1, 12.5],
       [8.9, 8.8],
     ]);
+    // 道のりの長さは球面で測るので、試験の道 (赤道の 1 度 = 111,320m で置いた点) より 0.1% ほど短い
+    expect(body.distance_m).toEqual(
+      [
+        [410, 1000],
+        [710, 700],
+      ].map((row) => row.map((d) => expect.closeTo(d, -1))),
+    );
     expect(body).toMatchObject({ max_minutes: 60, slope: true, walk_speed: 80 });
     expect(body.sources[0]).toMatchObject({ distance_m: 0 });
     expect(body.source).toMatchObject({ dataset: "queria/routes" });
