@@ -1,6 +1,6 @@
 // 到達圏と所要時間の API。地点から徒歩・車で何分で行けるか (来られるか) の範囲を GeoJSON で返し (/v1/isochrone)、
 // 地点から地点への所要時間をまとめて返す (/v1/matrix) (README.md)。円や渡された多角形の中の人口・世帯・施設を返し
-// (/v1/stats)、人口などが目標に届く分数か半径を探す (/v1/threshold)。
+// (/v1/stats)、人口などが目標に届く分数か半径を探す (/v1/threshold)。候補地ごとに同じ条件の範囲の値も並べる (POST /v1/stats の points)。
 // 計算は @queria-io/routes で、ブラウザで計算するときと同じコード。この Worker は入口として、キーの照合と
 // 経路タイルの読み先だけを持つ。応答は Queria の API で共通の形 (snake_case・source・{"error":{"code","message"}})
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
@@ -15,7 +15,7 @@ import type { Context } from "hono";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 
-import { boundingMeshes, circle, toMultiPolygon, vertices } from "./area";
+import { boundingMeshes, circle, shapeError, toMultiPolygon, vertices } from "./area";
 import { memoryBudget } from "./budget";
 import { checkKey, type KeyService } from "./keys";
 import { fromDataset, type Loaded, Unavailable } from "./source";
@@ -43,7 +43,7 @@ export type Env = {
   KEYS?: KeyService;
 };
 
-const API_VERSION = "0.2.0";
+const API_VERSION = "0.3.0";
 const RATE_LIMIT =
   "無料のキーは 1 分に 300 回・1 日 5 万回、Pro のキーは 1 分に 3,000 回、キーなしは IP アドレスごとに 1 分に 10 回・1 日 100 回まで";
 const ATTRIBUTION = ["© OpenStreetMap contributors", "出典: 国土地理院 (標高タイル)"];
@@ -64,6 +64,12 @@ const CENSUS_KEYS = CENSUS_COLUMNS.map((c) => c.replace(/^census_/, ""));
  * 半径 10km の円の外接矩形は 250m メッシュ約 6,400 個、多角形は外接矩形で 20,000 個 (約 1,250km²) まで
  */
 export const AREA_LIMITS = { radiusM: 10_000, meshes: 20_000, vertices: 20_000 } as const;
+/**
+ * POST /v1/stats で複数の地点を渡すときの上限。points は地点の数。到達圏は 1 回の呼び出しの計算量を、上限の分数の到達圏に換算した数で抑える
+ * (到達圏の計算の時間とメモリは分数の 2 乗ほど)。徒歩は 60 分でも 20 地点、車は 30 分で 5 地点・15 分で 20 地点まで。
+ * 車 30 分の到達圏 1 個は東京都心で 1.9 秒 (README.md の「API」の表) なので、計算は 10 秒ほどに収まる
+ */
+export const POINTS_LIMITS = { points: 20, walk: 20, car: 5 } as const;
 /** 限界値商圏で半径を広げる刻み (m) */
 const RADIUS_STEP = 50;
 
@@ -419,7 +425,8 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     version: table.version,
     attribution: [
       ...(asked.some((a) => a !== "facilities") ? CENSUS_ATTRIBUTION : []),
-      ...(asked.includes("facilities") ? FACILITY_ATTRIBUTION : []),
+      // meshes もメッシュごとの施設の件数を返すので、施設の出典を入れる
+      ...(asked.some((a) => a !== "census") ? FACILITY_ATTRIBUTION : []),
     ],
   });
 
@@ -652,13 +659,13 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
 
   const STATS_DESCRIPTION = `カンマ区切りで指定する。既定は census。census: 範囲の中の人口・男女・年齢区分・世帯の人員と種類 (令和2年国勢調査の 250m メッシュを重なる面積で按分)。facilities: 範囲の中の施設の件数。meshes: 重なる 250m メッシュごとの割合と値。指定しても 1 回と数える`;
 
-  /** 範囲の大きさを確かめる。上限を超えていればその理由 */
-  const tooLarge = (area: MultiPolygon) =>
+  /** 渡された範囲の大きさと形を確かめる。受けられなければその理由 */
+  const areaError = (area: MultiPolygon) =>
     vertices(area) > AREA_LIMITS.vertices
       ? `area: 頂点は ${AREA_LIMITS.vertices.toLocaleString()} 個までにしてください`
       : boundingMeshes(area) > AREA_LIMITS.meshes
         ? `area: 範囲の外接矩形を 250m メッシュ ${AREA_LIMITS.meshes.toLocaleString()} 個 (約 ${Math.round((AREA_LIMITS.meshes * 0.0625) / 10) * 10}km²) までにしてください`
-        : undefined;
+        : shapeError(area);
 
   /** 範囲の中の値を Feature にして返す */
   const statsFeature = async (
@@ -727,8 +734,33 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   const Ring = z.array(Position).min(4);
   const Geometry = z.discriminatedUnion("type", [
     z.object({ type: z.literal("Polygon"), coordinates: z.array(Ring).min(1) }),
-    z.object({ type: z.literal("MultiPolygon"), coordinates: z.array(z.array(Ring).min(1)) }),
+    z.object({
+      type: z.literal("MultiPolygon"),
+      coordinates: z.array(z.array(Ring).min(1)).min(1),
+    }),
   ]);
+
+  const StatsPoint = z
+    .object({
+      id: z.string().max(200).optional().openapi({
+        description: "地点を見分ける名前。応答にそのまま返す",
+      }),
+      lng: Lng,
+      lat: Lat,
+    })
+    .openapi("StatsPoint");
+
+  const IsochroneArea = z
+    .object({
+      mode: z.enum(["walk", "car"]).default("walk"),
+      minutes: z.number().positive(),
+      direction: z.enum(["in", "out"]).default("in"),
+      slope: z.boolean().default(true),
+      walk_speed: z.number().min(WALK_SPEED.min).max(WALK_SPEED.max).default(TILE_WALK_SPEED),
+    })
+    .openapi("IsochroneArea", {
+      description: "到達圏の条件。中身は GET /v1/isochrone の同じ名前の引数と同じ",
+    });
 
   const StatsRequest = z
     .object({
@@ -737,35 +769,178 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         .optional()
         .openapi({
           description:
-            "GeoJSON の Polygon か MultiPolygon (Feature に包んでもよい)。各多角形の最初の環を外周、残りを穴とする。環の向きは問わない",
+            "GeoJSON の Polygon か MultiPolygon (Feature に包んでもよい)。各多角形の最初の環を外周、残りを穴とする。環の向きは問わない。辺が交わる多角形、重なる多角形、外周の外の穴は受けない",
         }),
       center: z.object({ lng: Lng, lat: Lat }).optional().openapi({ description: "円の中心" }),
-      radius_m: Radius.optional().openapi({ description: "円の半径 (m)" }),
+      radius_m: Radius.optional().openapi({
+        description: "円の半径 (m)。center か points と一緒に渡す",
+      }),
+      points: z
+        .array(StatsPoint)
+        .min(1)
+        .max(POINTS_LIMITS.points)
+        .optional()
+        .openapi({
+          description: `地点 (${POINTS_LIMITS.points} 地点まで)。それぞれに radius_m の円か isochrone の到達圏を取り、地点ごとの値を並べて返す`,
+        }),
+      isochrone: IsochroneArea.optional().openapi({
+        description: "points と一緒に渡す。各地点の到達圏の条件",
+      }),
       stats: z.array(z.enum(STATS)).min(1).default(["census"]).openapi({
         description:
-          "census・facilities・meshes から選ぶ。既定は census。中身は GET /v1/stats・到達圏の stats と同じ",
+          "census・facilities・meshes から選ぶ。既定は census。中身は GET /v1/stats・到達圏の stats と同じ。points のときは meshes を指定できない",
+      }),
+      geometry: z.boolean().default(false).openapi({
+        description:
+          "points のとき、true なら各地点の範囲を geometry に入れる。false なら geometry は null",
       }),
     })
     .openapi("StatsRequest");
 
+  const PointsStats = z
+    .object({
+      type: z.literal("FeatureCollection"),
+      features: z
+        .array(
+          z.object({
+            type: z.literal("Feature"),
+            geometry: z
+              .object({
+                type: z.literal("MultiPolygon"),
+                coordinates: z.array(z.array(z.array(z.tuple([z.number(), z.number()])))),
+              })
+              .nullable(),
+            properties: z.object({
+              id: z.string().optional(),
+              center: Point,
+              stats: Stats,
+            }),
+          }),
+        )
+        .openapi({ description: "地点ごとの範囲と値。points と同じ順" }),
+      radius_m: z.number().optional().openapi({ description: "円のとき。半径 (m)" }),
+      isochrone: z
+        .record(z.string(), z.unknown())
+        .optional()
+        .openapi({ description: "到達圏のとき。使った条件 (既定値を埋めたもの)" }),
+      source: Source,
+      routing_source: Source.optional().openapi({
+        description: "到達圏のときだけ。到達圏の計算に使った経路タイルの出典",
+      }),
+    })
+    .openapi("PointsStats");
+
   const statsPostRoute = createRoute({
     method: "post",
     path: "/v1/stats",
-    summary: "多角形・円の中の人口・施設",
+    summary: "多角形・円・複数地点の人口・施設",
     description: [
-      "area に渡した多角形 (手で描いた範囲、町丁目の境界など)、または center と radius_m の円の中の値を返す。",
+      "次のどれかの組で渡す。area: 多角形 (手で描いた範囲、町丁目の境界など) の中の値。center と radius_m: 円の中の値。",
+      `points と radius_m か isochrone: 地点 (${POINTS_LIMITS.points} 地点まで) のそれぞれに同じ条件の円か到達圏を取り、地点ごとの値を並べた FeatureCollection を返す (候補地の比較)。どの値をどれだけ重く見るかは使う側で決める。`,
       `多角形は外接矩形が 250m メッシュ ${AREA_LIMITS.meshes.toLocaleString()} 個 (約 ${Math.round((AREA_LIMITS.meshes * 0.0625) / 10) * 10}km²) まで、頂点は ${AREA_LIMITS.vertices.toLocaleString()} 個まで。`,
+      `到達圏は、地点ごとの (分数 ÷ 分数の上限)² の合計を徒歩 ${POINTS_LIMITS.walk}、車 ${POINTS_LIMITS.car} までにする (車 ${MODES.car.maxMinutes} 分なら ${POINTS_LIMITS.car} 地点、${MODES.car.maxMinutes / 2} 分なら ${POINTS_LIMITS.car * 4} 地点)。道に寄せられない地点は範囲が空で、値は 0 になる。`,
       "回数の上限は 1 回の呼び出しで 1 回と数える。",
     ].join(""),
     request: {
       body: { content: { "application/json": { schema: StatsRequest } }, required: true },
     },
-    responses: statsResponses,
+    responses: {
+      ...statsResponses,
+      200: {
+        content: { "application/geo+json": { schema: z.union([AreaFeature, PointsStats]) } },
+        description:
+          "area・center のときは範囲と値の Feature、points のときは地点ごとの Feature を並べた FeatureCollection",
+      },
+    },
   });
 
+  /** 地点ごとに同じ条件の円か到達圏を取り、値を並べる */
+  const pointsStats = async (
+    c: Context<{ Bindings: Env }>,
+    points: z.infer<typeof StatsPoint>[],
+    shape: { radius_m: number } | { isochrone: z.infer<typeof IsochroneArea> },
+    stats: Stat[],
+    geometry: boolean,
+  ) => {
+    const table = await loadStats(c.env, waitUntilOf(c)).catch(unavailable);
+    // 地点の周りの範囲を作って use に渡す。到達圏は範囲を作って数えるまでを枠の中で行い、格子も読んだ行も
+    // 枠を返す前に手放す
+    type Around = <T>(
+      center: { lng: number; lat: number },
+      use: (area: MultiPolygon) => Promise<T>,
+    ) => Promise<T>;
+    const around = async (): Promise<{ around: Around; version?: string }> => {
+      if ("radius_m" in shape)
+        return { around: ({ lng, lat }, use) => use(circle(lng, lat, shape.radius_m)) };
+      const { mode, minutes, direction, slope, walk_speed } = shape.isochrone;
+      const loaded = await load(c.env, waitUntilOf(c)).catch((e: unknown) => {
+        throw new Unavailable("経路タイルを読めません", { cause: e });
+      });
+      const tileMinutes = minutes * scaleOf(mode, walk_speed);
+      return {
+        version: loaded.version,
+        around: (center, use) =>
+          budget(
+            memoryOf(mode, tileMinutes),
+            async () =>
+              use(
+                await isochrone(loaded.network(profileOf(mode, slope)), {
+                  center,
+                  minutes: tileMinutes,
+                  spacing: MODES[mode].spacing,
+                  direction,
+                }),
+              ),
+            waitUntilOf(c),
+          ),
+      };
+    };
+    const { around: aroundOf, version } = await around();
+    const featureOf = ({ id, lng, lat }: z.infer<typeof StatsPoint>) =>
+      aroundOf({ lng, lat }, async (polygon) => ({
+        type: "Feature" as const,
+        geometry: geometry ? polygon : null,
+        properties: {
+          ...(id !== undefined && { id }),
+          center: { lng, lat },
+          stats: await statsIn(c.env, table, polygon, stats),
+        },
+      }));
+    // 地点は 1 つずつ数える。持つメモリは 1 地点分で済む
+    type Feature = Awaited<ReturnType<typeof featureOf>>;
+    const features = await points.reduce<Promise<Feature[]>>(
+      async (done, p) => [...(await done), await featureOf(p)],
+      Promise.resolve([]),
+    );
+    return c.json(
+      {
+        type: "FeatureCollection" as const,
+        features,
+        ...shape,
+        source: statsSource(c.env, table, stats),
+        ...(version !== undefined && {
+          routing_source: { dataset: c.env.DATASET, version, attribution: ATTRIBUTION },
+        }),
+      },
+      200,
+      { "Content-Type": "application/geo+json", "Cache-Control": "no-store" },
+    );
+  };
+
+  const COMBINATIONS =
+    "area、center と radius_m、points と radius_m、points と isochrone のどれか 1 つの組で渡してください";
+
   app.openapi(statsPostRoute, async (c) => {
-    const { area, center, radius_m, stats } = c.req.valid("json");
-    if (center && radius_m !== undefined && !area)
+    const { area, center, radius_m, points, isochrone: iso, stats, geometry } = c.req.valid("json");
+    const given = [area, center, radius_m, points, iso].map((v) => v !== undefined);
+    const is = (...want: boolean[]) => want.every((w, i) => w === given[i]);
+    if (area && is(true, false, false, false, false)) {
+      const polygon = toMultiPolygon(area);
+      const reason = areaError(polygon);
+      if (reason) return bad(c, reason);
+      return statsFeature(c, polygon, stats, {}, "no-store");
+    }
+    if (center && radius_m !== undefined && is(false, true, true, false, false))
       return statsFeature(
         c,
         circle(center.lng, center.lat, radius_m),
@@ -773,12 +948,29 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         { center, radius_m },
         "no-store",
       );
-    if (!area || center || radius_m !== undefined)
-      return bad(c, "area か、center と radius_m のどちらか一方を渡してください");
-    const polygon = toMultiPolygon(area);
-    const reason = tooLarge(polygon);
-    if (reason) return bad(c, reason);
-    return statsFeature(c, polygon, stats, {}, "no-store");
+    if (!points || area || center || (radius_m === undefined) === (iso === undefined))
+      return bad(c, COMBINATIONS);
+    if (stats.includes("meshes"))
+      return bad(
+        c,
+        "stats: points のときは meshes を指定できません。地図に塗るときは地点ごとに呼んでください",
+      );
+    if (radius_m !== undefined) return pointsStats(c, points, { radius_m }, stats, geometry);
+    if (!iso) return bad(c, COMBINATIONS);
+    const scale = scaleOf(iso.mode, iso.walk_speed);
+    const { maxMinutes } = MODES[iso.mode];
+    if (iso.minutes * scale > maxMinutes)
+      return bad(
+        c,
+        `isochrone.minutes: ${iso.mode} は ${Math.floor((maxMinutes / scale) * 10) / 10} 分までです`,
+      );
+    const share = ((iso.minutes * scale) / maxMinutes) ** 2;
+    if (points.length * share > POINTS_LIMITS[iso.mode])
+      return bad(
+        c,
+        `points: ${iso.mode} ${iso.minutes} 分の到達圏は ${Math.floor(POINTS_LIMITS[iso.mode] / share)} 地点までにしてください`,
+      );
+    return pointsStats(c, points, { isochrone: iso }, stats, geometry);
   });
 
   const Threshold = z
@@ -879,49 +1071,89 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       c.req.valid("query");
     const asked: Stat[] = ["census", ...stats.filter((s) => s !== "census")];
     const table = await loadStats(c.env, waitUntilOf(c)).catch(unavailable);
-    const rowsOf = cachedRows(table);
-    // 段 (分か、半径の刻み) ごとの範囲。円は計算がいらず、到達圏は searchMinutes 分まで 1 回探索して輪郭だけ引き直す
-    type Levels = { max: number; areaAt: (step: number) => MultiPolygon };
-    const levels = async (searchMinutes: number): Promise<Levels> => {
-      if (mode === "circle")
-        return {
-          max: AREA_LIMITS.radiusM / RADIUS_STEP,
-          areaAt: (step) => circle(lng, lat, step * RADIUS_STEP),
-        };
-      const scale = scaleOf(mode, walk_speed);
+    // 段 (分か、半径の刻み) を 1 つずつ広げて、値が value に届く最小の段を探す。from までは届かないと分かっている。
+    // 見つかった段 (届かなければ max) の範囲と stats を返し、last でなく届かなければ undefined。
+    // 読んだ行は段の探索の中だけで覚えておき、探索が終われば手放す
+    type Found = {
+      area: MultiPolygon;
+      step?: number;
+      max: number;
+      stats: Awaited<ReturnType<typeof statsIn>>;
+    };
+    const search = async (
+      max: number,
+      areaAt: (step: number) => MultiPolygon,
+      from: number,
+      last: boolean,
+    ): Promise<Found | undefined> => {
+      const rowsOf = cachedRows(table);
+      const valueAt = async (step: number) => {
+        const shares = meshShares(areaAt(step), 250);
+        const rows = await rowsOf(shares.map((s) => s.code)).catch(unavailable);
+        return censusOf(shares, rows)[target];
+      };
+      const step = await firstReaching(max, value, valueAt, from);
+      if (step === undefined && !last) return undefined;
+      const area = areaAt(step ?? max);
+      return { area, step, max, stats: await statsIn(c.env, table, area, asked, rowsOf) };
+    };
+    // 到達圏は、まず上限の 1/4 の分数まで探索し、そこで届かなければ上限まで探索し直す。目標の多くは短い分数で
+    // 届くので、上限まで探索する手間 (時間は分数の 2 乗ほど) を省ける。探索した格子と読んだ行は、段の探索と
+    // stats を数え終わるまで枠の中で持ち、枠を返す前に手放す
+    const isochroneStage = async (
+      travel: "walk" | "car",
+      searchMinutes: number,
+      from: number,
+      last: boolean,
+    ): Promise<Found | undefined> => {
+      const scale = scaleOf(travel, walk_speed);
       const loaded = await load(c.env, waitUntilOf(c)).catch((e: unknown) => {
         throw new Unavailable("経路タイルを読めません", { cause: e });
       });
-      const drawAt = await budget(
-        memoryOf(mode, searchMinutes),
-        () =>
-          isochroneLevels(loaded.network(profileOf(mode, slope)), {
+      return budget(
+        memoryOf(travel, searchMinutes),
+        async () => {
+          const drawAt = await isochroneLevels(loaded.network(profileOf(travel, slope)), {
             center: { lng, lat },
             minutes: searchMinutes,
-            spacing: MODES[mode].spacing,
+            spacing: MODES[travel].spacing,
             direction,
-          }),
+          });
+          return search(
+            Math.floor(searchMinutes / scale),
+            (step) => drawAt(step * scale),
+            from,
+            last,
+          );
+        },
         waitUntilOf(c),
       );
-      return { max: Math.floor(searchMinutes / scale), areaAt: (step) => drawAt(step * scale) };
     };
-    const valueAt = (areaAt: Levels["areaAt"]) => async (step: number) => {
-      const shares = meshShares(areaAt(step), 250);
-      const rows = await rowsOf(shares.map((s) => s.code)).catch(unavailable);
-      return censusOf(shares, rows)[target];
+    const run = async (): Promise<Found | undefined> => {
+      if (mode === "circle")
+        return search(
+          AREA_LIMITS.radiusM / RADIUS_STEP,
+          (step) => circle(lng, lat, step * RADIUS_STEP),
+          0,
+          true,
+        );
+      const maxMinutes = MODES[mode].maxMinutes;
+      const first = await isochroneStage(mode, maxMinutes / 4, 0, false);
+      // 1 段目の上限までは届かないと分かっているので、2 段目はその先から探す
+      return (
+        first ??
+        isochroneStage(
+          mode,
+          maxMinutes,
+          Math.floor(maxMinutes / 4 / scaleOf(mode, walk_speed)),
+          true,
+        )
+      );
     };
-    // 到達圏は、まず上限の 1/4 の分数まで探索し、そこで届かなければ上限まで探索し直す。目標の多くは短い分数で
-    // 届くので、上限まで探索する手間 (時間は分数の 2 乗ほど) を省ける
-    const maxMinutes = mode === "circle" ? 0 : MODES[mode].maxMinutes;
-    const stages = mode === "circle" ? [0] : [maxMinutes / 4, maxMinutes];
-    const run = async ([first, ...rest]: number[]): Promise<Levels & { step?: number }> => {
-      const found = await levels(first);
-      const step = await firstReaching(found.max, value, valueAt(found.areaAt));
-      return step !== undefined || !rest.length ? { ...found, step } : run(rest);
-    };
-    const { max, areaAt, step } = await run(stages);
-    const area = areaAt(step ?? max);
-    const found = await statsIn(c.env, table, area, asked, rowsOf);
+    const result = await run();
+    // 最後の段 (last) は届かなくても範囲を返すので、ここには来ない
+    if (!result) throw new Error("範囲を決められませんでした");
+    const { area, step, max, stats: found } = result;
     return c.json(
       {
         type: "Feature" as const,

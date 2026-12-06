@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boundingMeshes, circle, toMultiPolygon } from "../src/area";
+import { boundingMeshes, circle, toMultiPolygon, shapeError } from "../src/area";
 import { firstReaching } from "../src/threshold";
 
 const area2 = (ring: [number, number][]) =>
@@ -82,5 +82,57 @@ describe("firstReaching", () => {
     expect(await firstReaching(60, 10, async (s) => s * 10)).toBe(1);
     expect(await firstReaching(60, 601, async (s) => s * 10)).toBeUndefined();
     expect(await firstReaching(60, 600, async (s) => s * 10)).toBe(60);
+  });
+
+  it("starts after the step already known to fall short", async () => {
+    const asked: number[] = [];
+    const valueAt = async (step: number) => {
+      asked.push(step);
+      return step * 10;
+    };
+
+    expect(await firstReaching(30, 95, valueAt, 7)).toBe(10);
+    expect(Math.min(...asked)).toBeGreaterThan(7);
+    expect(await firstReaching(30, 301, async (s) => s * 10, 7)).toBeUndefined();
+  });
+});
+
+describe("shapeError", () => {
+  const sq = (x: number, y: number, d: number): [number, number][] => [
+    [x, y],
+    [x + d, y],
+    [x + d, y + d],
+    [x, y + d],
+    [x, y],
+  ];
+  const multi = (...polygons: [number, number][][][]) =>
+    toMultiPolygon({ type: "MultiPolygon", coordinates: polygons });
+
+  it("accepts a polygon with a hole, parts apart, an island in a hole and parts touching at a corner", () => {
+    expect(shapeError(multi([sq(0, 0, 1), sq(0.25, 0.25, 0.5)]))).toBeUndefined();
+    expect(shapeError(multi([sq(0, 0, 1)], [sq(2, 0, 1)]))).toBeUndefined();
+    expect(
+      shapeError(multi([sq(0, 0, 1), sq(0.2, 0.2, 0.6)], [sq(0.4, 0.4, 0.2)])),
+    ).toBeUndefined();
+    expect(shapeError(multi([sq(0, 0, 1)], [sq(1, 1, 1)]))).toBeUndefined();
+  });
+
+  it("refuses overlapping parts, a part inside another, a crossing ring and a hole outside", () => {
+    expect(shapeError(multi([sq(0, 0, 1)], [sq(0, 0, 1)]))).toContain("重な");
+    expect(shapeError(multi([sq(0, 0, 1)], [sq(0.5, 0.5, 1)]))).toContain("交わ");
+    expect(shapeError(multi([sq(0, 0, 1)], [sq(0.25, 0.25, 0.5)]))).toContain("重な");
+    const bowtie: [number, number][] = [
+      [0, 0],
+      [1, 1],
+      [1, 0],
+      [0, 1],
+      [0, 0],
+    ];
+    expect(shapeError(multi([bowtie]))).toContain("交わ");
+    expect(shapeError(multi([sq(0, 0, 1), sq(2, 2, 0.5)]))).toContain("穴");
+  });
+
+  it("accepts a circle", () => {
+    expect(shapeError(circle(139.7, 35.68, 1000))).toBeUndefined();
   });
 });

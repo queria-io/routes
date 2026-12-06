@@ -87,7 +87,7 @@ curl -X POST "https://routes.queria.io/v1/stats?key=qa_..." -H "Content-Type: ap
   -d '{"area":{"type":"Polygon","coordinates":[[[139.38,35.66],[139.40,35.66],[139.40,35.68],[139.38,35.68],[139.38,35.66]]]},"stats":["census","meshes"]}'
 ```
 
-円は球面上で中心から 64 方位に半径だけ進んだ点を結んだ多角形で、queria.io の SQL の関数 `trade_area_*` の円と同じ頂点です。半径は 10km まで、多角形は外接矩形が 250m メッシュ 20,000 個（約 1,250km²）・頂点 20,000 個までです。多角形の各環の向きは問いません（最初の環を外周、残りを穴とします）。
+円は球面上で中心から 64 方位に半径だけ進んだ点を結んだ多角形で、queria.io の SQL の関数 `trade_area_*` の円と同じ頂点です。半径は 10km まで、多角形は外接矩形が 250m メッシュ 20,000 個（約 1,250km²）・頂点 20,000 個までです。多角形の各環の向きは問いません（最初の環を外周、残りを穴とします）。人口の按分と施設の数え方が食い違わないように、辺が交わる多角形、多角形どうしの重なり、外周の外の穴は 400 で断ります。
 
 人口などが目標の値に届く範囲（限界値商圏）は `/v1/threshold` で返します。`target` は `census` の値の名前（既定 `population`）、`value` が目標の値で、`mode` が `walk`・`car` なら到達圏の分数（1 分刻み）、`circle` なら円の半径（50m 刻み）のうち、値が `value` 以上になる最小のものを返します。
 
@@ -96,6 +96,25 @@ curl "https://routes.queria.io/v1/threshold?lng=139.3952&lat=35.6713&target=popu
 ```
 
 応答の `properties` に `minutes` か `radius_m`、上限（徒歩 60 分・車 30 分・半径 10km）までに届いたか（`reached`）、その範囲の `stats` を返します。範囲は広げても値が減らないので、1・2・4・8… と倍にして届く段を見つけ、その間を二分探索します。到達圏は上限の 1/4 の分数まで 1 回探索して輪郭だけ引き直し（`isochroneLevels`）、届かなければ上限まで探索し直します。そのため同じ分数の `/v1/isochrone` と輪郭が格子の間隔ほどずれることがあります。日野駅付近（139.3952, 35.6713）では、人口 3 万人に届く円は半径 1,050m、人口 1 万人に届く徒歩は 10 分でした。
+
+候補地を比べるときは、`POST /v1/stats` に `points`（20 地点まで）と、円の `radius_m` か到達圏の `isochrone` を渡します。どの地点にも同じ形の円か到達圏を取り、その中の `stats`（`census`・`facilities`）を地点ごとに返します。値は `/v1/stats` と同じです。候補地の点数付け（どの値をどれだけ重く見るか）は使う側で決めます。
+
+```bash
+curl -X POST "https://routes.queria.io/v1/stats?key=qa_..." -H "Content-Type: application/json" \
+  -d '{"points":[{"id":"日野駅","lng":139.3943,"lat":35.6795},{"id":"豊田駅","lng":139.3815,"lat":35.6578}],"isochrone":{"mode":"walk","minutes":10},"stats":["census","facilities"]}'
+```
+
+円は `"radius_m":1000`、到達圏は `"isochrone":{"mode":"walk","minutes":10}` のように渡し、到達圏は `direction`・`slope`・`walk_speed` も `/v1/isochrone` と同じく渡せます。`points` のときは `meshes` を指定できません。応答は GeoJSON の FeatureCollection で、`features` が `points` と同じ順に並び、`properties` に `id`・`center`・`stats` を返します。`"geometry": true` を渡すと各地点の範囲を `geometry` に入れます（既定は `null`）。道に寄せられない地点は到達圏が空で、値は 0 です。
+
+到達圏は地点ごとに 1 回ずつ計算するので、地点ごとの（分数 ÷ 分数の上限）² の合計を徒歩 20、車 5 までにしています（徒歩は 60 分でも 20 地点、車は 30 分で 5 地点・15 分で 20 地点）。地点は 1 つずつ数え、到達圏の格子と読んだメッシュの行は地点ごとに手放します。手元の `wrangler dev` から data.queria.io を公開の URL で読んで測った結果（`census,facilities`、2 回目）は次のとおりです。地点は新宿の周りに 1km おきに置きました。
+
+| 条件 | 応答時間 |
+|---|---|
+| 円 3km、20 地点 | 6.9 秒 |
+| 円 10km、20 地点 | 15.3 秒 |
+| 徒歩 60 分、20 地点 | 13.9 秒 |
+| 車 15 分、20 地点 | 19.6 秒 |
+| 車 30 分、5 地点 | 13.2 秒 |
 
 所要時間は `POST /v1/matrix` に出発地と目的地を JSON で渡します。
 
