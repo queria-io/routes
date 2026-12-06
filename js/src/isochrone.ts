@@ -39,15 +39,17 @@ function roads(network: Network, r: Reached, start: Start): (visit: Visit) => Pr
   return async (visit) => {
     for (const [lng, lat, t] of start.ends) visit(...start.point, lng, lat, 0, t);
     for (const tile of reachedTiles) {
-      const g = await network.profile(tile);
-      const n = await network.nodes(tile);
+      const [g, n] = await Promise.all([network.profile(tile), network.nodes(tile)]);
       const m = r.minutes.get(tile);
       if (!g || !n || !m) continue;
       const coords = new Map<number, NodeTile>([[tile, n]]);
-      for (const t of new Set(g.extTile)) {
-        const nb = await network.nodes(t);
+      // The neighbors' node tiles are read together, not one after another
+      const others = [...new Set(g.extTile)];
+      const read = await Promise.all(others.map((t) => network.nodes(t)));
+      others.forEach((t, i) => {
+        const nb = read[i];
         if (nb) coords.set(t, nb);
-      }
+      });
       const s = sectionOf(g, r.direction);
       for (let v = 0; v < g.n; v++) {
         const t = m[v];

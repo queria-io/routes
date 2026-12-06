@@ -22,6 +22,8 @@ const store: typeof http = {
     const k = `${key}:${offset}:${length}`;
     const hit = fetched.get(k) ?? http.range(key, offset, length);
     fetched.set(k, hit);
+    // A failed read is not kept, so that the next run reads again
+    hit.catch(() => fetched.get(k) === hit && fetched.delete(k));
     return hit;
   },
 };

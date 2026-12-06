@@ -137,7 +137,7 @@ curl -X POST "https://routes.queria.io/v1/matrix?key=qa_..." -H "Content-Type: a
   -d '{"sources":[{"lng":139.3943,"lat":35.6795}],"targets":[{"lng":139.4007,"lat":35.6716}],"mode":"walk"}'
 ```
 
-応答の `minutes[i][j]` が `sources[i]` から `targets[j]` までの分です。`max_minutes`（既定は到達圏の上限と同じ）までに着かない組は `null` です。徒歩では、`slope`（既定 `true`。`false` で坂を入れない）と `walk_speed`（平らな道の分速 m、既定 80、40〜120）を渡せます。到達圏の `slope`・`walk_speed` も同じです。たとえば不動産の広告の徒歩所要時間（道路距離 80m を 1 分とし、1 分未満は切り上げ）は、`"slope": false` で求めた `minutes` を切り上げます。`sources`・`targets` には道に寄せた位置と、渡した地点からの直線距離（`distance_m`、所要時間には入りません）を返します。
+応答の `minutes[i][j]` が `sources[i]` から `targets[j]` までの分です。`max_minutes`（既定と上限は徒歩 60 分・車 45 分）までに着かない組は `null` です。徒歩では、`slope`（既定 `true`。`false` で坂を入れない）と `walk_speed`（平らな道の分速 m、既定 80、40〜120）を渡せます。到達圏の `slope`・`walk_speed` も同じです。たとえば不動産の広告の徒歩所要時間（道路距離 80m を 1 分とし、1 分未満は切り上げ）は、`"slope": false` で求めた `minutes` を切り上げます。`sources`・`targets` には道に寄せた位置と、渡した地点からの直線距離（`distance_m`、所要時間には入りません）を返します。
 
 経路は `POST /v1/route` に地点を順に渡します。
 
@@ -146,7 +146,7 @@ curl -X POST "https://routes.queria.io/v1/route?key=qa_..." -H "Content-Type: ap
   -d '{"points":[{"lng":139.3943,"lat":35.6795},{"lng":139.4007,"lat":35.6716}],"mode":"walk"}'
 ```
 
-応答は GeoJSON の Feature で、`geometry` が道に寄せた出発地から目的地までの LineString、`properties` に全体と区間ごと（`legs`）の `minutes`・`distance_m` と、道に寄せた地点（`points`）を返します。地点は出発地・経由地・目的地を合わせて 10 地点まで、区間ごとの所要時間は到達圏と同じ上限（徒歩 60 分・車 60 分）までです。上限までに着かない区間と、1km 以内に道が無い地点は 404 を返します。`slope`・`walk_speed` は `/v1/matrix` と同じです。経路タイルに道路の名前は無いので、曲がる場所の案内は返しません。
+応答は GeoJSON の Feature で、`geometry` が道に寄せた出発地から目的地までの LineString、`properties` に全体と区間ごと（`legs`）の `minutes`・`distance_m` と、道に寄せた地点（`points`）を返します。地点は出発地・経由地・目的地を合わせて 10 地点まで、区間ごとの所要時間は徒歩 60 分・車 45 分までです。経路と所要時間は道のりをたどるために探索した経路タイルを全部持つので、車 60 分では 110MB ほどになり isolate に収まりません（車 45 分で 70MB）。上限までに着かない区間と、1km 以内に道が無い地点は 404 を返します。`slope`・`walk_speed` は `/v1/matrix` と同じです。経路タイルに道路の名前は無いので、曲がる場所の案内は返しません。
 
 分数の上限は徒歩も車も 60 分です。東京都心（新宿駅）で、data.queria.io の `routes` の経路タイルを Worker と同じ設定で読んで測った結果は次のとおりです（Node.js、`HOLD_MB=8 js/bench/memory.ts`）。
 
