@@ -19,6 +19,11 @@ describe("matrix", () => {
       [6.25, 16.25, 6.25],
       [0, 10, 12.5],
     ]);
+    // Lengths are measured on the sphere, about 0.1% shorter than the fixture's 111,320 m a degree
+    expect(m.distances.map((r) => r.map((d) => d && Math.round(d / 10) * 10))).toEqual([
+      [500, 1300, 500],
+      [0, 800, 1000],
+    ]);
     expect(m.sources[0]).toMatchObject({ lat: ORIGIN.lat });
     expect(m.sources[0]!.distance).toBeLessThan(1);
   });
@@ -59,5 +64,16 @@ describe("matrix", () => {
 
     expect(m.minutes[0][0]).toBeCloseTo(10 / 60);
     expect(back.minutes[0][0]).toBeCloseTo((5 + 300 + 5) / 60);
+    // Back the long way round: 50 m, up 100 m, west 200 m, down 100 m and 50 m east
+    expect(back.distances[0][0]).toBeCloseTo(500, -1);
+    expect(m.distances[0][0]).toBeCloseTo(100, -1);
+  });
+
+  it("gives the same lengths when it searches from the targets", async () => {
+    const points = [at(-1500), at(-200), at(350), at(1200)];
+    const many = await matrix(walk, { sources: points, targets: [at(100)], maxMinutes: 60 });
+    const one = await matrix(walk, { sources: [at(100)], targets: points, maxMinutes: 60 });
+
+    expect(many.distances.map((r) => r[0])).toEqual(one.distances[0].map((d) => expect.closeTo(d!, 3)));
   });
 });

@@ -1,4 +1,4 @@
-import { type SnappedPoint, sameRoad } from "./matrix.js";
+import { meters, type SnappedPoint, sameRoad } from "./matrix.js";
 import { localOf, search, tileOf } from "./search.js";
 import { type LngLat, snap, type Start } from "./snap.js";
 import type { Network } from "./source.js";
@@ -27,14 +27,6 @@ export interface Route {
 }
 
 const E7 = 1e-7;
-const EARTH_RADIUS_M = 6_371_000;
-
-/** Great-circle distance (m) */
-const meters = ([x1, y1]: [number, number], [x2, y2]: [number, number]) => {
-  const r = Math.PI / 180;
-  const a = Math.sin(((y2 - y1) * r) / 2) ** 2 + Math.cos(y1 * r) * Math.cos(y2 * r) * Math.sin(((x2 - x1) * r) / 2) ** 2;
-  return 2 * EARTH_RADIUS_M * Math.asin(Math.sqrt(a));
-};
 
 const lengthOf = (line: [number, number][]) => line.slice(1).reduce((sum, p, i) => sum + meters(line[i], p), 0);
 
