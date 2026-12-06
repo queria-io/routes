@@ -401,6 +401,26 @@ describe("POST /v1/route", () => {
     const away = await postRoute({ points: [east(0), { lng: 140.5, lat: 36.5 }] });
     expect(away.status).toBe(404);
     expect(((await away.json()) as RouteBody).error.message).toMatch(/^points\[1\]/);
+
+    // 車の上限は 30 分。試験の道は 100m に 75 秒なので、3,700m (46 分) は着かない
+    const far = await postRoute({ points: [east(-1900), east(1800)], mode: "car" });
+    expect(far.status).toBe(404);
+    expect(((await far.json()) as RouteBody).error.message).toMatch(
+      /^points\[0\] から points\[1\]/,
+    );
+  });
+
+  it("answers 405 for a method other than POST", async () => {
+    expect((await app.request("/v1/route", {}, env)).status).toBe(405);
+  });
+
+  it("keeps a line of two points when the points are the same", async () => {
+    const res = await postRoute({ points: [east(50), east(50)] });
+    const body = (await res.json()) as RouteBody;
+
+    expect(res.status).toBe(200);
+    expect(body.properties.minutes).toBe(0);
+    expect(body.geometry.coordinates).toHaveLength(2);
   });
 
   it("takes 2 to 10 points", async () => {

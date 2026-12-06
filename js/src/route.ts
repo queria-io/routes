@@ -38,9 +38,11 @@ const meters = ([x1, y1]: [number, number], [x2, y2]: [number, number]) => {
 
 const lengthOf = (line: [number, number][]) => line.slice(1).reduce((sum, p, i) => sum + meters(line[i], p), 0);
 
-/** Drops a point that repeats the one before it */
-const dedupe = (line: [number, number][]) =>
-  line.filter((p, i) => i === 0 || p[0] !== line[i - 1][0] || p[1] !== line[i - 1][1]);
+/** Drops a point that repeats the one before it, keeping at least two points so that it stays a line */
+const dedupe = (line: [number, number][]) => {
+  const kept = line.filter((p, i) => i === 0 || p[0] !== line[i - 1][0] || p[1] !== line[i - 1][1]);
+  return kept.length === 1 ? [kept[0], kept[0]] : kept;
+};
 
 async function leg(network: Network, a: Start, b: Start, maxMinutes: number): Promise<Leg | undefined> {
   const along = sameRoad(a, b);
@@ -66,7 +68,8 @@ async function leg(network: Network, a: Start, b: Start, maxMinutes: number): Pr
   const nodes: [number, number][] = [];
   for (const k of keys.reverse()) {
     const tile = await network.nodes(tileOf(k));
-    if (tile) nodes.push([tile.lon[localOf(k)] * E7, tile.lat[localOf(k)] * E7]);
+    if (!tile) throw new Error(`node tile ${tileOf(k)} is missing`);
+    nodes.push([tile.lon[localOf(k)] * E7, tile.lat[localOf(k)] * E7]);
   }
   const coordinates = dedupe([a.point, ...nodes, b.point]);
   return { minutes: best, distance: lengthOf(coordinates), coordinates };
