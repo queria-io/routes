@@ -46,7 +46,7 @@ export type Env = {
   KEYS?: KeyService;
 };
 
-const API_VERSION = "0.4.0";
+const API_VERSION = "0.5.0";
 const RATE_LIMIT =
   "無料のキーは 1 分に 300 回・1 日 5 万回、Pro のキーは 1 分に 3,000 回、キーなしは IP アドレスごとに 1 分に 10 回・1 日 100 回まで";
 const ATTRIBUTION = ["© OpenStreetMap contributors", "出典: 国土地理院 (標高タイル)"];
@@ -526,7 +526,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     .object({
       lng: z.number(),
       lat: z.number(),
-      distance_m: z.number().openapi({
+      snap_distance_m: z.number().openapi({
         description: "渡した地点から道に寄せた地点までの直線距離 (m)。所要時間には入らない",
       }),
     })
@@ -565,6 +565,10 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         description:
           "minutes[i][j] は sources[i] から targets[j] までの所要時間 (分、小数 1 桁)。max_minutes までに着かない組と、道に寄せられない地点は null",
       }),
+      distance_m: z.array(z.array(z.number().nullable())).openapi({
+        description:
+          "distance_m[i][j] は minutes[i][j] の道のりの長さ (m、整数)。道に寄せた地点から道に沿って測る。minutes が null の組は null",
+      }),
       sources: z.array(Snapped),
       targets: z.array(Snapped),
       source: Source,
@@ -576,7 +580,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     path: "/v1/matrix",
     summary: "所要時間",
     description: [
-      "出発地から目的地への道のりの所要時間を、すべての組についてまとめて返す (物件から最寄り駅まで徒歩何分、店舗から競合店まで車で何分など)。",
+      "出発地から目的地への道のりの所要時間と長さを、すべての組についてまとめて返す (物件から最寄り駅まで徒歩何分、店舗から競合店まで車で何分など)。",
       "地点は到達圏と同じく最も近い道に寄せ、その道の途中から数える。速さも到達圏と同じ。",
       "例: 不動産の広告の徒歩所要時間 (道路距離 80m を 1 分とし、1 分未満は切り上げ) は、slope: false (walk_speed は既定の 80) で求めた minutes を切り上げる。minutes は小数 1 桁に丸めた値なので、境目の数 m の差は区別できない。",
       `地点数の上限は、出発地と目的地の少ない側の地点数 × max_minutes が徒歩 ${MATRIX_LIMITS.walk.budget}、車 ${MATRIX_LIMITS.car.budget} まで (車 30 分なら少ない側 ${MATRIX_LIMITS.car.budget / 30} 地点、車 10 分なら ${MATRIX_LIMITS.car.budget / 10} 地点)。多い側は ${MATRIX_LIMITS.walk.points} 地点まで。`,
@@ -634,13 +638,16 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       waitUntilOf(c),
     );
     const snapped = (p: (typeof m.sources)[number]) =>
-      p ? { lng: round(p.lng, 6), lat: round(p.lat, 6), distance_m: Math.round(p.distance) } : null;
+      p
+        ? { lng: round(p.lng, 6), lat: round(p.lat, 6), snap_distance_m: Math.round(p.distance) }
+        : null;
     return c.json(
       {
         mode,
         max_minutes: max,
         ...(mode === "walk" && { slope, walk_speed }),
         minutes: m.minutes.map((row) => row.map((t) => (t === null ? null : round(t / scale, 1)))),
+        distance_m: m.distances.map((row) => row.map((d) => (d === null ? null : Math.round(d)))),
         sources: m.sources.map(snapped),
         targets: m.targets.map(snapped),
         source: { dataset: c.env.DATASET, version: loaded.version, attribution: ATTRIBUTION },
@@ -785,7 +792,11 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
           })),
           points: r.points.map((p) =>
             p
-              ? { lng: round(p.lng, 6), lat: round(p.lat, 6), distance_m: Math.round(p.distance) }
+              ? {
+                  lng: round(p.lng, 6),
+                  lat: round(p.lat, 6),
+                  snap_distance_m: Math.round(p.distance),
+                }
               : null,
           ),
         },
