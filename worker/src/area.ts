@@ -80,3 +80,107 @@ export const boundingMeshes = (area: MultiPolygon): number => {
 
 /** 範囲の頂点の数 */
 export const vertices = (area: MultiPolygon): number => area.coordinates.flat(2).length;
+
+/** 辺の交差を調べる組の数の上限。南北に長い辺ばかりの多角形などで、調べる手間が膨らむのを止める */
+const CHECK_LIMIT = 2e7;
+
+type Seg = { ring: number; i: number; n: number; a: [number, number]; b: [number, number] };
+
+const cross = (o: [number, number], a: [number, number], b: [number, number]) =>
+  Math.sign((a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]));
+
+/** 2 本の辺が交わるか、一直線上で長さを持って重なるか。端の点が触れるだけなら交わらないとする */
+const intersects = (p: Seg, q: Seg) => {
+  const [d1, d2, d3, d4] = [
+    cross(q.a, q.b, p.a),
+    cross(q.a, q.b, p.b),
+    cross(p.a, p.b, q.a),
+    cross(p.a, p.b, q.b),
+  ];
+  if (d1 * d2 < 0 && d3 * d4 < 0) return true;
+  if (d1 !== 0 || d2 !== 0) return false;
+  // 一直線上: 長いほうの軸に射影して、重なりが長さを持つか
+  const axis = Math.abs(p.b[0] - p.a[0]) >= Math.abs(p.b[1] - p.a[1]) ? 0 : 1;
+  const [p0, p1] = [p.a[axis], p.b[axis]].sort((x, y) => x - y);
+  const [q0, q1] = [q.a[axis], q.b[axis]].sort((x, y) => x - y);
+  return Math.min(p1, q1) - Math.max(p0, q0) > 0;
+};
+
+/** 同じ環の隣り合う辺 (端の点を共有するのが当たり前の組) */
+const adjacent = (p: Seg, q: Seg) =>
+  p.ring === q.ring && ((p.i + 1) % p.n === q.i || (q.i + 1) % q.n === p.i);
+
+/** 環の偶奇で点が環の中にあるか */
+const inRing = (ring: Ring, [px, py]: [number, number]) =>
+  ring.reduce((o, [x, y], i) => {
+    const [nx, ny] = ring[(i + 1) % ring.length];
+    return y > py !== ny > py && px < ((nx - x) * (py - y)) / (ny - y) + x ? !o : o;
+  }, false);
+
+/**
+ * 範囲の形の誤り。按分 (meshShares) は環の符号つき面積を足し、施設は偶奇で数えるので、多角形どうしの重なり・
+ * 自己交差・外周の外の穴があると 2 つの数え方が食い違う。辺どうしが交わらないことを、外接矩形の格子に辺を振り分けて
+ * 同じマスの組だけで調べ、交わらなければ穴が外周の中にあり、多角形どうしが含み合わないことを頂点 1 つで調べる
+ */
+export const shapeError = (area: MultiPolygon): string | undefined => {
+  const rings = area.coordinates.flatMap((polygon, p) =>
+    polygon.map((ring, k) => ({ ring: ring.slice(0, -1), polygon: p, outer: k === 0 })),
+  );
+  const segs: Seg[] = rings.flatMap(({ ring }, r) =>
+    ring.map((a, i) => ({ ring: r, i, n: ring.length, a, b: ring[(i + 1) % ring.length] })),
+  );
+  if (!segs.length) return undefined;
+  const xs = segs.map((s) => s.a[0]);
+  const ys = segs.map((s) => s.a[1]);
+  const [x0, y0] = [Math.min(...xs), Math.min(...ys)];
+  const side = Math.max(1, Math.ceil(Math.sqrt(segs.length)));
+  const [w, h] = [(Math.max(...xs) - x0) / side || 1, (Math.max(...ys) - y0) / side || 1];
+  const cellOf = (v: number, o: number, size: number) =>
+    Math.min(side - 1, Math.floor((v - o) / size));
+  const cells = new Map<number, Seg[]>();
+  let work = 0;
+  for (const s of segs) {
+    const [cx0, cx1] = [s.a[0], s.b[0]].map((v) => cellOf(v, x0, w)).sort((a, b) => a - b);
+    const [cy0, cy1] = [s.a[1], s.b[1]].map((v) => cellOf(v, y0, h)).sort((a, b) => a - b);
+    work += (cx1 - cx0 + 1) * (cy1 - cy0 + 1);
+    if (work > CHECK_LIMIT) return "area: 多角形が複雑すぎます。頂点を減らしてください";
+    for (let cx = cx0; cx <= cx1; cx++)
+      for (let cy = cy0; cy <= cy1; cy++) {
+        const list = cells.get(cx * side + cy);
+        if (list) list.push(s);
+        else cells.set(cx * side + cy, [s]);
+      }
+  }
+  for (const list of cells.values()) {
+    work += (list.length * (list.length - 1)) / 2;
+    if (work > CHECK_LIMIT) return "area: 多角形が複雑すぎます。頂点を減らしてください";
+    for (let i = 0; i < list.length; i++)
+      for (let j = i + 1; j < list.length; j++)
+        if (!adjacent(list[i], list[j]) && intersects(list[i], list[j]))
+          return "area: 辺が交わっているか重なっています。多角形どうしを重ねず、環が自分と交わらないようにしてください";
+  }
+  // 辺が交わらないので、環どうしは含むか離れているかのどちらか。頂点 1 つで調べる
+  const boxes = rings.map(({ ring }) =>
+    ring.reduce(
+      ([a, b, c, d], [x, y]) => [Math.min(a, x), Math.min(b, y), Math.max(c, x), Math.max(d, y)],
+      [Infinity, Infinity, -Infinity, -Infinity],
+    ),
+  );
+  const contains = (r: number, s: number) => {
+    const [x, y] = rings[s].ring[0];
+    const [a, b, c, d] = boxes[r];
+    return x >= a && x <= c && y >= b && y <= d && inRing(rings[r].ring, [x, y]);
+  };
+  for (let s = 0; s < rings.length; s++) {
+    const { polygon, outer } = rings[s];
+    const outerOf = rings.findIndex((x) => x.polygon === polygon && x.outer);
+    if (!outer && !contains(outerOf, s)) return "area: 穴が外周の外にあります";
+    // 外周は、ほかの多角形の塗られた部分 (外周の中で、穴の外) に入ってはいけない
+    const covered = rings.reduce(
+      (odd, x, r) => (x.polygon !== polygon && contains(r, s) ? !odd : odd),
+      false,
+    );
+    if (outer && covered) return "area: 多角形どうしが重なっています";
+  }
+  return undefined;
+};

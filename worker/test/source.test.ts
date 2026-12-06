@@ -1,6 +1,6 @@
 import type { Store } from "@queria-io/fdl-js";
 import { describe, expect, it } from "vitest";
-import { assetSource, type RangeCache } from "../src/source";
+import { assetSource, httpOptionsOf, type RangeCache } from "../src/source";
 
 const bytes = new Uint8Array(Array.from({ length: 100 }, (_, i) => i)).buffer;
 
@@ -49,5 +49,15 @@ describe("assetSource", () => {
 
     expect([...new Uint8Array(data)]).toEqual([0, 1, 2, 3]);
     expect(reads).toHaveLength(1);
+  });
+});
+
+describe("httpOptionsOf", () => {
+  it("サービスバインディングで読むときは名乗らず、公開の URL を読むときだけトークンで名乗る", () => {
+    const gateway = { fetch: async () => new Response("ok") } as unknown as Fetcher;
+    expect(httpOptionsOf(gateway, "qk_x").headers).toBeUndefined();
+    expect(httpOptionsOf(gateway, "qk_x").fetch).toBeTypeOf("function");
+    expect(httpOptionsOf(undefined, "qk_x").headers).toEqual({ Authorization: "Bearer qk_x" });
+    expect(httpOptionsOf(undefined, undefined).headers).toEqual({});
   });
 });
