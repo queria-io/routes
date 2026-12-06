@@ -1,8 +1,8 @@
-// 本番と同じデータ (data.queria.io の routing・area_profile) で、到達圏と stats=census の値、
+// 本番と同じデータ (data.queria.io の routes・area_profile) で、到達圏と stats=census の値、
 // 到達圏の周りに置いた 200 地点から中心までの所要時間を計算する。
 // 使い方: tsx bench/accuracy/run.mts SITES_JSON OUT_JSON
 import { readFile, writeFile } from "node:fs/promises";
-import { isochrone, matrix, meshShares } from "@queria-io/routing";
+import { isochrone, matrix, meshShares } from "@queria-io/routes";
 import { fromDataset } from "../../src/source";
 import { censusOf, fromMeshDataset } from "../../src/stats";
 
@@ -24,7 +24,7 @@ const cache = {
   match: async (url: RequestInfo | URL) => kept.get(String(url))?.clone(),
   put: async (url: RequestInfo | URL, res: Response) => void kept.set(String(url), res),
 };
-const loaded = await fromDataset("queria/routing", { cache })();
+const loaded = await fromDataset("queria/routes", { cache })();
 const meshes = await fromMeshDataset("queria/area_profile")();
 
 // 決まった種の乱数 (Park–Miller)
@@ -63,7 +63,7 @@ for (const site of sites) {
       census,
       sources,
       minutesTo: m.minutes.map((row) => row[0]),
-      versions: { routing: loaded.version, area_profile: meshes.version },
+      versions: { routes: loaded.version, area_profile: meshes.version },
     });
     console.error(site.name, mode, minutes, census.population);
   }

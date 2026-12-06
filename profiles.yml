@@ -1,10 +1,10 @@
-routing:
+routes:
   target: default
   outputs:
     default:
       type: duckdb
       path: ":memory:"
-      database: routing
+      database: routes
       schema: main
       threads: 1
       extensions:
@@ -29,7 +29,7 @@ routing:
       # fdl commit が上げる (shared/scripts/build-fdl.sh)
       attach:
         - path: "ducklake:{{ env_var('FDL_WORKING') }}"
-          alias: routing
+          alias: routes
           is_ducklake: true
           options:
             DATA_PATH: "{{ env_var('FDL_DATA_PATH') }}"
