@@ -3,7 +3,7 @@ name: Release
 # Every push to main that changes js/ is checked, and released when its commits
 # call for a release (queria-io/workflows/npm-release): semantic-release tags it
 # v<version>, makes a GitHub release, and stages that version of
-# @queria-io/routing on npm. A staged version goes live only after a maintainer
+# @queria-io/routes on npm. A staged version goes live only after a maintainer
 # approves it on npmjs.com (or with `npm stage approve`) with 2FA. npm
 # authorizes this workflow by trusted publishing (OIDC), so no token is stored
 # here.
