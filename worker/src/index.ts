@@ -45,16 +45,16 @@ export type Env = {
   KEYS?: KeyService;
 };
 
-/** ホストごとの API。道 (パス) はどちらかの API に属し、属さないホストでは 404 を返す */
+/** ホストごとの API。道 (パス) はどちらかの API に属し、属さないホストでは 404 を返す。hosts の先頭が案内するホストで、残りは別名 */
 export const APIS = {
   routing: {
-    host: "routing.queria.io",
+    hosts: ["routes.queria.io", "routing.queria.io"],
     paths: ["/v1/isochrone", "/v1/matrix"],
     title: "Queria Routing",
     version: "0.2.0",
   },
   analytics: {
-    host: "analytics.queria.io",
+    hosts: ["analytics.queria.io"],
     paths: ["/v1/stats", "/v1/threshold"],
     title: "Queria Analytics",
     version: "0.1.0",
@@ -66,10 +66,10 @@ export type Api = keyof typeof APIS;
 const apiOf = (path: string): Api | undefined =>
   (Object.keys(APIS) as Api[]).find((api) => (APIS[api].paths as readonly string[]).includes(path));
 
-/** ホストで受ける API。本番の 2 つのホスト以外 (workers.dev・プレビュー・手元) は両方を受ける */
+/** ホストで受ける API。本番のホスト以外 (workers.dev・プレビュー・手元) は両方を受ける */
 export const apisOf = (host: string): Api[] => {
   const all = Object.keys(APIS) as Api[];
-  const served = all.filter((api) => APIS[api].host === host);
+  const served = all.filter((api) => (APIS[api].hosts as readonly string[]).includes(host));
   return served.length > 0 ? served : all;
 };
 const RATE_LIMIT =

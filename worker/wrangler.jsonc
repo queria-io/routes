@@ -6,10 +6,11 @@
   "alias": { "@queria-io/routing": "../js/src/index.ts" },
   "compatibility_date": "2025-12-01",
   "account_id": "57c6a116efc637fc3f21d0affea15508",
-  // routing.queria.io (到達圏・所要時間) と analytics.queria.io (範囲の中の集計) で出し、ホストで振り分ける (src/index.ts の APIS)。
+  // routes.queria.io (到達圏・所要時間。routing.queria.io は別名) と analytics.queria.io (範囲の中の集計) で出し、ホストで振り分ける (src/index.ts の APIS)。
   // workers.dev は両方を受け、計測用に残す
   "workers_dev": true,
   "routes": [
+    { "pattern": "routes.queria.io", "custom_domain": true },
     { "pattern": "routing.queria.io", "custom_domain": true },
     { "pattern": "analytics.queria.io", "custom_domain": true },
   ],

@@ -6,7 +6,7 @@
 - `docs/accuracy.md`: 到達圏の形と所要時間を Valhalla と、`stats=census` の人口を町丁目の按分と比較した結果
 - `build/`: OpenStreetMap の抽出（`.osm.pbf`）から経路タイルを作る Python のスクリプト
 - `js/`: 経路タイルを読んで到達圏を計算する TypeScript のライブラリ（npm `@queria-io/routing`）
-- `worker/`: 到達圏・所要時間の API（`routing.queria.io/v1/isochrone`・`/v1/matrix`）と、範囲の中の統計の API（`analytics.queria.io/v1/stats`・`/v1/threshold`）。1 つの Cloudflare Workers でホストごとに振り分け、`js/` のライブラリを呼ぶ
+- `worker/`: 到達圏・所要時間の API（`routes.queria.io/v1/isochrone`・`/v1/matrix`）と、範囲の中の統計の API（`analytics.queria.io/v1/stats`・`/v1/threshold`）。1 つの Cloudflare Workers でホストごとに振り分け、`js/` のライブラリを呼ぶ
 - 直下: 日本の経路タイルを Queria のデータセット `routing` として公開するビルド（`main.py`・`models/`・`tabledoc.yml`）。毎月 `.github/workflows/sync.yml` が OpenStreetMap の日本の抽出から作り直す
 
 ## 使い方
@@ -63,10 +63,10 @@ const { minutes } = await matrix(network, {
 
 ## API
 
-`worker/` は同じ計算を HTTP で返します。到達圏と所要時間は `routing.queria.io`、範囲の中の統計（`/v1/stats`・`/v1/threshold`）は `analytics.queria.io` で受けます。もう一方のホストの道は 404 を返します。`workers.dev` の URL は両方を受けます。API キーは [queria.io](https://queria.io/settings/developer-keys) で発行します。
+`worker/` は同じ計算を HTTP で返します。到達圏と所要時間は `routes.queria.io`（`routing.queria.io` でも受けます）、範囲の中の統計（`/v1/stats`・`/v1/threshold`）は `analytics.queria.io` で受けます。もう一方のホストの道は 404 を返します。`workers.dev` の URL は両方を受けます。API キーは [queria.io](https://queria.io/settings/developer-keys) で発行します。
 
 ```bash
-curl "https://routing.queria.io/v1/isochrone?lng=139.3943&lat=35.6795&minutes=10&mode=walk&key=qa_..."
+curl "https://routes.queria.io/v1/isochrone?lng=139.3943&lat=35.6795&minutes=10&mode=walk&key=qa_..."
 ```
 
 応答は GeoJSON の Feature で、`geometry` が到達圏の MultiPolygon、`properties` が条件、`source` が経路タイルのバージョンと出典です。仕様は各ホストの `/docs` と `/openapi.json` にあります。経路タイルは Queria の `routing` データセットの `main.tiles` が指すアセットを読みます。
@@ -100,7 +100,7 @@ curl "https://analytics.queria.io/v1/threshold?lng=139.3952&lat=35.6713&target=p
 所要時間は `POST /v1/matrix` に出発地と目的地を JSON で渡します。
 
 ```bash
-curl -X POST "https://routing.queria.io/v1/matrix?key=qa_..." -H "Content-Type: application/json" \
+curl -X POST "https://routes.queria.io/v1/matrix?key=qa_..." -H "Content-Type: application/json" \
   -d '{"sources":[{"lng":139.3943,"lat":35.6795}],"targets":[{"lng":139.4007,"lat":35.6716}],"mode":"walk"}'
 ```
 

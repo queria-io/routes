@@ -364,6 +364,7 @@ describe("other paths", () => {
 
 describe("hosts", () => {
   it("serves each API on its own host, and both elsewhere", () => {
+    expect(apisOf("routes.queria.io")).toEqual(["routing"]);
     expect(apisOf("routing.queria.io")).toEqual(["routing"]);
     expect(apisOf("analytics.queria.io")).toEqual(["analytics"]);
     expect(apisOf("queria-routing.example.workers.dev")).toEqual(["routing", "analytics"]);
