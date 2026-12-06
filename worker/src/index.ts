@@ -1,5 +1,5 @@
 // 到達圏と所要時間の API。地点から徒歩・車で何分で行けるか (来られるか) の範囲を GeoJSON で返し (/v1/isochrone)、
-// 地点から地点への所要時間をまとめて返す (/v1/matrix) (README.md)。円や渡された多角形の中の人口・世帯・施設を返し
+// 地点から地点への所要時間をまとめて返す (/v1/matrix)。経由地を通る道のりの線・長さ・時間を返す (/v1/route) (README.md)。円や渡された多角形の中の人口・世帯・施設を返し
 // (/v1/stats)、人口などが目標に届く分数か半径を探す (/v1/threshold)。候補地ごとに同じ条件の範囲の値も並べる (POST /v1/stats の points)。
 // 計算は @queria-io/routes で、ブラウザで計算するときと同じコード。この Worker は入口として、キーの照合と
 // 経路タイルの読み先だけを持つ。応答は Queria の API で共通の形 (snake_case・source・{"error":{"code","message"}})
@@ -9,6 +9,7 @@ import {
   isochroneLevels,
   matrix,
   meshShares,
+  route,
   type MultiPolygon,
 } from "@queria-io/routes";
 import type { Context } from "hono";
@@ -45,7 +46,7 @@ export type Env = {
   KEYS?: KeyService;
 };
 
-const API_VERSION = "0.3.0";
+const API_VERSION = "0.4.0";
 const RATE_LIMIT =
   "無料のキーは 1 分に 300 回・1 日 5 万回、Pro のキーは 1 分に 3,000 回、キーなしは IP アドレスごとに 1 分に 10 回・1 日 100 回まで";
 const ATTRIBUTION = ["© OpenStreetMap contributors", "出典: 国土地理院 (標高タイル)"];
@@ -89,6 +90,9 @@ export const MODES = {
  * 「少ない側の地点数 × max_minutes」に上限を置く (budget)。多い側は地点を道に寄せる手間だけなので points で抑える。
  * 東京都心で 1 回の計算が 10 秒ほどに収まるように決めた (README.md の「負荷」)
  */
+/** 経路の地点数 (出発地・経由地・目的地) の上限。区間ごとに 1 回探索するので、車の上限の分数の区間を並べても 20 秒ほどに収まる数にする */
+export const ROUTE_POINTS = 10;
+
 export const MATRIX_LIMITS = {
   walk: { budget: 6000, points: 1000 },
   car: { budget: 300, points: 1000 },
@@ -212,6 +216,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   const ACCEPTED: Record<string, string[] | undefined> = {
     "/v1/isochrone": ["GET", "HEAD"],
     "/v1/matrix": ["POST"],
+    "/v1/route": ["POST"],
     "/v1/stats": ["GET", "HEAD", "POST"],
     "/v1/threshold": ["GET", "HEAD"],
   };
@@ -624,6 +629,146 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       },
       200,
       { "Cache-Control": "no-store" },
+    );
+  });
+
+  const RouteRequest = z
+    .object({
+      points: z
+        .array(Point)
+        .min(2)
+        .max(ROUTE_POINTS)
+        .openapi({ description: `出発地・経由地・目的地の順 (${ROUTE_POINTS} 地点まで)` }),
+      mode: z.enum(["walk", "car"]).default("walk"),
+      slope: z.boolean().default(true).openapi({ description: "徒歩だけ。false なら坂を入れない" }),
+      walk_speed: z
+        .number()
+        .min(WALK_SPEED.min)
+        .max(WALK_SPEED.max)
+        .default(TILE_WALK_SPEED)
+        .openapi({ description: "徒歩だけ。平らな道の分速 (m)" }),
+    })
+    .openapi("RouteRequest");
+
+  const RouteFeature = z
+    .object({
+      type: z.literal("Feature"),
+      geometry: z
+        .object({
+          type: z.literal("LineString"),
+          coordinates: z.array(z.tuple([z.number(), z.number()])),
+        })
+        .openapi({
+          description: "道に寄せた出発地から目的地までの道のり。区間をつないだ 1 本の線",
+        }),
+      properties: z.object({
+        mode: z.enum(["walk", "car"]),
+        slope: z.boolean().optional().openapi({ description: "徒歩だけ。坂を入れたか" }),
+        walk_speed: z.number().optional().openapi({ description: "徒歩だけ。平らな道の分速 (m)" }),
+        minutes: z.number().openapi({ description: "所要時間 (分、小数 1 桁)" }),
+        distance_m: z.number().openapi({ description: "道のりの長さ (m)" }),
+        legs: z
+          .array(
+            z.object({
+              minutes: z.number(),
+              distance_m: z.number(),
+              coordinates: z.number().int().openapi({
+                description:
+                  "geometry.coordinates のうちこの区間の点の数 (区間の境の点は両方に数える)",
+              }),
+            }),
+          )
+          .openapi({ description: "legs[i] は points[i] から points[i + 1] まで" }),
+        points: z.array(Snapped),
+      }),
+      source: Source,
+    })
+    .openapi("Route");
+
+  const routeRoute = createRoute({
+    method: "post",
+    path: "/v1/route",
+    summary: "経路",
+    description: [
+      "出発地から経由地を順に通って目的地まで、最も早く着く道のりの線・長さ・所要時間を返す。",
+      "地点は到達圏と同じく最も近い道に寄せ、その道の途中から数える。速さも到達圏・所要時間と同じ。",
+      `区間ごとの所要時間は到達圏の上限 (徒歩 ${MODES.walk.maxMinutes} 分、車 ${MODES.car.maxMinutes} 分) まで。上限までに着かない区間と、近くに道が無い地点は 404 で返す。`,
+      "回数の上限は 1 回の呼び出しで 1 回と数える。",
+    ].join(""),
+    request: {
+      body: { content: { "application/json": { schema: RouteRequest } }, required: true },
+    },
+    responses: {
+      200: { content: { "application/geo+json": { schema: RouteFeature } }, description: "経路" },
+      400: error("問い合わせの誤り"),
+      401: error("API キーが無効"),
+      403: error("Origin が登録されていない、またはキーが停止している"),
+      404: error("上限の分数までに着かない区間がある、または近くに道が無い地点がある"),
+      429: error("回数の上限を超えた"),
+      502: error("経路タイルを読めない"),
+    },
+  });
+
+  app.openapi(routeRoute, async (c) => {
+    const { points, mode, slope, walk_speed } = c.req.valid("json");
+    const scale = scaleOf(mode, walk_speed);
+    const loaded = await load(c.env, waitUntilOf(c)).catch((e: unknown) => {
+      throw new Unavailable("経路タイルを読めません", { cause: e });
+    });
+    // 区間を 1 つずつ探索し、読んだタイルは区間のあいだで使い回すので、所要時間と同じく枠を全部取る
+    const r = await budget(
+      BUDGET_MB,
+      () =>
+        route(loaded.network(profileOf(mode, slope), { maxBytes: MATRIX_TILE_BYTES }), {
+          points,
+          maxMinutes: MODES[mode].maxMinutes,
+        }),
+      waitUntilOf(c),
+    );
+    const notFound = (message: string) =>
+      c.json({ error: { code: "not_found" as const, message } }, 404, {
+        "Cache-Control": "no-store",
+      });
+    const away = r.points.findIndex((p) => !p);
+    if (away >= 0) return notFound(`points[${away}]: 1km 以内に道がありません`);
+    const legs = r.legs.flatMap((leg) => (leg ? [leg] : []));
+    const missing = r.legs.findIndex((leg) => !leg);
+    if (missing >= 0)
+      return notFound(
+        `points[${missing}] から points[${missing + 1}] まで、${round(MODES[mode].maxMinutes / scale, 1)} 分までに着く道がありません`,
+      );
+    const coordinates = legs.flatMap((leg, i) =>
+      (i === 0 ? leg.coordinates : leg.coordinates.slice(1)).map(([x, y]): [number, number] => [
+        round(x, 6),
+        round(y, 6),
+      ]),
+    );
+    const sum = (f: (leg: (typeof legs)[number]) => number) =>
+      legs.reduce((s, leg) => s + f(leg), 0);
+    return c.json(
+      {
+        type: "Feature" as const,
+        geometry: { type: "LineString" as const, coordinates },
+        properties: {
+          mode,
+          ...(mode === "walk" && { slope, walk_speed }),
+          minutes: round(sum((leg) => leg.minutes) / scale, 1),
+          distance_m: Math.round(sum((leg) => leg.distance)),
+          legs: legs.map((leg) => ({
+            minutes: round(leg.minutes / scale, 1),
+            distance_m: Math.round(leg.distance),
+            coordinates: leg.coordinates.length,
+          })),
+          points: r.points.map((p) =>
+            p
+              ? { lng: round(p.lng, 6), lat: round(p.lat, 6), distance_m: Math.round(p.distance) }
+              : null,
+          ),
+        },
+        source: { dataset: c.env.DATASET, version: loaded.version, attribution: ATTRIBUTION },
+      },
+      200,
+      { "Content-Type": "application/geo+json", "Cache-Control": "no-store" },
     );
   });
 

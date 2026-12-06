@@ -6,7 +6,7 @@
 - `docs/accuracy.md`: 到達圏の形と所要時間を Valhalla と、`stats=census` の人口を町丁目の按分と比較した結果
 - `build/`: OpenStreetMap の抽出（`.osm.pbf`）から経路タイルを作る Python のスクリプト
 - `js/`: 経路タイルを読んで到達圏を計算する TypeScript のライブラリ（npm `@queria-io/routes`）
-- `worker/`: 到達圏・所要時間・範囲の中の統計の API（`routes.queria.io/v1/isochrone`・`/v1/matrix`・`/v1/stats`・`/v1/threshold`）。Cloudflare Workers で `js/` のライブラリを呼ぶ。自分の Cloudflare アカウントでも動かせる（[セルフホスト](#セルフホスト)）
+- `worker/`: 到達圏・所要時間・経路・範囲の中の統計の API（`routes.queria.io/v1/isochrone`・`/v1/matrix`・`/v1/route`・`/v1/stats`・`/v1/threshold`）。Cloudflare Workers で `js/` のライブラリを呼ぶ。自分の Cloudflare アカウントでも動かせる（[セルフホスト](#セルフホスト)）
 - 直下: 日本の経路タイルを Queria のデータセット `routes` として公開するビルド（`main.py`・`models/`・`tabledoc.yml`）。毎月 `.github/workflows/sync.yml` が OpenStreetMap の日本の抽出から作り直す
 
 ## 使い方
@@ -60,6 +60,20 @@ const { minutes } = await matrix(network, {
 ```
 
 地点は到達圏と同じく最も近い道に寄せます。探索は出発地と目的地の少ない側の地点ごとに 1 回ずつ行い（出発地からは `out`、目的地へは `in`）、反対側の地点がすべて決まったところで止めます。2 つの地点が同じ道の上にあるときは、その道に沿った時間も比べます。
+
+`route` は、出発地から経由地を順に通って目的地までの、最も早く着く道のりを返します。
+
+```ts
+import { route } from "@queria-io/routes";
+
+const { legs } = await route(network, {
+  points: [{ lng: 139.3943, lat: 35.6795 }, { lng: 139.4007, lat: 35.6716 }],
+  maxMinutes: 30,
+});
+// legs[i]: points[i] から points[i + 1] までの minutes・distance（m）・coordinates。maxMinutes までに着かない区間は undefined
+```
+
+区間ごとに出発地から 1 回探索し、目的地に着いたところで止めて、たどった節点をつないで線にします。地点の寄せ方と速さは `matrix` と同じなので、同じ 2 地点なら `minutes` も同じです。距離は線の長さを球面で測ります。
 
 ## API
 
@@ -124,6 +138,15 @@ curl -X POST "https://routes.queria.io/v1/matrix?key=qa_..." -H "Content-Type: a
 ```
 
 応答の `minutes[i][j]` が `sources[i]` から `targets[j]` までの分です。`max_minutes`（既定は到達圏の上限と同じ）までに着かない組は `null` です。徒歩では、`slope`（既定 `true`。`false` で坂を入れない）と `walk_speed`（平らな道の分速 m、既定 80、40〜120）を渡せます。到達圏の `slope`・`walk_speed` も同じです。たとえば不動産の広告の徒歩所要時間（道路距離 80m を 1 分とし、1 分未満は切り上げ）は、`"slope": false` で求めた `minutes` を切り上げます。`sources`・`targets` には道に寄せた位置と、渡した地点からの直線距離（`distance_m`、所要時間には入りません）を返します。
+
+経路は `POST /v1/route` に地点を順に渡します。
+
+```bash
+curl -X POST "https://routes.queria.io/v1/route?key=qa_..." -H "Content-Type: application/json" \
+  -d '{"points":[{"lng":139.3943,"lat":35.6795},{"lng":139.4007,"lat":35.6716}],"mode":"walk"}'
+```
+
+応答は GeoJSON の Feature で、`geometry` が道に寄せた出発地から目的地までの LineString、`properties` に全体と区間ごと（`legs`）の `minutes`・`distance_m` と、道に寄せた地点（`points`）を返します。地点は出発地・経由地・目的地を合わせて 10 地点まで、区間ごとの所要時間は到達圏と同じ上限（徒歩 60 分・車 30 分）までです。上限までに着かない区間と、1km 以内に道が無い地点は 404 を返します。`slope`・`walk_speed` は `/v1/matrix` と同じです。経路タイルに道路の名前は無いので、曲がる場所の案内は返しません。
 
 分数の上限は徒歩が 60 分、車が 30 分です。東京都心（新宿駅）で測った結果は次のとおりです（Node.js、手元のファイルから読んだ値）。
 
