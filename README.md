@@ -56,7 +56,7 @@ const { minutes } = await matrix(network, {
   targets: [{ lng: 139.4007, lat: 35.6716 }, { lng: 139.3876, lat: 35.6614 }],
   maxMinutes: 30,
 });
-// minutes[i][j]: sources[i] から targets[j] までの分。maxMinutes までに着かない組は null
+// minutes[i][j]: sources[i] から targets[j] までの分、distances[i][j]: その道のりの長さ (m)。maxMinutes までに着かない組は null
 ```
 
 地点は到達圏と同じく最も近い道に寄せます。探索は出発地と目的地の少ない側の地点ごとに 1 回ずつ行い（出発地からは `out`、目的地へは `in`）、反対側の地点がすべて決まったところで止めます。2 つの地点が同じ道の上にあるときは、その道に沿った時間も比べます。
@@ -137,7 +137,7 @@ curl -X POST "https://routes.queria.io/v1/matrix?key=qa_..." -H "Content-Type: a
   -d '{"sources":[{"lng":139.3943,"lat":35.6795}],"targets":[{"lng":139.4007,"lat":35.6716}],"mode":"walk"}'
 ```
 
-応答の `minutes[i][j]` が `sources[i]` から `targets[j]` までの分です。`max_minutes`（既定は到達圏の上限と同じ）までに着かない組は `null` です。徒歩では、`slope`（既定 `true`。`false` で坂を入れない）と `walk_speed`（平らな道の分速 m、既定 80、40〜120）を渡せます。到達圏の `slope`・`walk_speed` も同じです。たとえば不動産の広告の徒歩所要時間（道路距離 80m を 1 分とし、1 分未満は切り上げ）は、`"slope": false` で求めた `minutes` を切り上げます。`sources`・`targets` には道に寄せた位置と、渡した地点からの直線距離（`distance_m`、所要時間には入りません）を返します。
+応答の `minutes[i][j]` が `sources[i]` から `targets[j]` までの分、`distance_m[i][j]` がその道のりの長さ（m）です。長さは道に寄せた地点から道に沿って球面で測ります。`max_minutes`（既定は到達圏の上限と同じ）までに着かない組は `null` です。徒歩では、`slope`（既定 `true`。`false` で坂を入れない）と `walk_speed`（平らな道の分速 m、既定 80、40〜120）を渡せます。到達圏の `slope`・`walk_speed` も同じです。たとえば不動産の広告の徒歩所要時間（道路距離 80m を 1 分とし、1 分未満は切り上げ）は、`"slope": false` で求めた `minutes` を切り上げます。`sources`・`targets` には道に寄せた位置と、渡した地点からの直線距離（`distance_m`、所要時間には入りません）を返します。
 
 経路は `POST /v1/route` に地点を順に渡します。
 
