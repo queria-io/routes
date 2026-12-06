@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { memoryNetwork, twoWay } from "../../js/test/fixture";
-import { meshCell, meshCode } from "@queria-io/routing";
+import { meshCell, meshCode } from "@queria-io/routes";
 import { type Load, type LoadStats, makeApp } from "../src/index";
 
 /** 東西に 100m おきの 40 個の節点を結ぶ道。徒歩で 1 区間 75 秒 (分速 80m) */
@@ -14,7 +14,7 @@ const { network } = memoryNetwork(
   lon.map(() => ORIGIN.lat),
   twoWay(lon.slice(1).map((_, i) => [i, i + 1, 75])),
 );
-const load: Load = async () => ({ version: "routing-20261202-abcdef12", network: () => network });
+const load: Load = async () => ({ version: "routes-20261202-abcdef12", network: () => network });
 /** 中心の 250m メッシュに 1,000 人・400 世帯が住み、中心に飲食店が 1 件ある */
 const centerMesh = meshCode(
   [Math.floor(ORIGIN.lng / meshCell(250).lng), Math.floor(ORIGIN.lat / meshCell(250).lat)],
@@ -41,7 +41,7 @@ const loadStats: LoadStats = async () => ({
       : [],
 });
 const app = makeApp(load, loadStats);
-const env = { DATASET: "queria/routing", STATS_DATASET: "queria/area_profile" };
+const env = { DATASET: "queria/routes", STATS_DATASET: "queria/area_profile" };
 const get = (query: string) => app.request(`/v1/isochrone?${query}`, {}, env);
 
 type Body = {
@@ -86,8 +86,8 @@ describe("GET /v1/isochrone", () => {
       spacing_m: 30,
     });
     expect(body.source).toEqual({
-      dataset: "queria/routing",
-      version: "routing-20261202-abcdef12",
+      dataset: "queria/routes",
+      version: "routes-20261202-abcdef12",
       attribution: ["© OpenStreetMap contributors", "出典: 国土地理院 (標高タイル)"],
     });
     // 5 分で東西に 400m ずつ。0.001 度 (約 90m) のマスで 9〜10 マス
@@ -247,7 +247,7 @@ describe("POST /v1/matrix", () => {
     ]);
     expect(body).toMatchObject({ max_minutes: 60, slope: true, walk_speed: 80 });
     expect(body.sources[0]).toMatchObject({ distance_m: 0 });
-    expect(body.source).toMatchObject({ dataset: "queria/routing" });
+    expect(body.source).toMatchObject({ dataset: "queria/routes" });
   });
 
   it("reads the walk without slopes when slope is false, and scales minutes by walk_speed", async () => {
