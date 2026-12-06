@@ -154,7 +154,7 @@ describe("GET /v1/isochrone", () => {
   });
 
   it("refuses more minutes than the mode allows", async () => {
-    const res = await get(`lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=46&mode=car`);
+    const res = await get(`lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=61&mode=car`);
 
     expect(res.status).toBe(400);
     expect((await json(res)).error.code).toBe("invalid_request");
@@ -228,7 +228,7 @@ type MatrixBody = {
   distance_m: (number | null)[][];
   slope?: boolean;
   walk_speed?: number;
-  sources: ({ lng: number; lat: number; distance_m: number } | null)[];
+  sources: ({ lng: number; lat: number; snap_distance_m: number } | null)[];
   targets: unknown[];
   max_minutes: number;
   source: unknown;
@@ -254,7 +254,7 @@ describe("POST /v1/matrix", () => {
       ].map((row) => row.map((d) => expect.closeTo(d, -1))),
     );
     expect(body).toMatchObject({ max_minutes: 60, slope: true, walk_speed: 80 });
-    expect(body.sources[0]).toMatchObject({ distance_m: 0 });
+    expect(body.sources[0]).toMatchObject({ snap_distance_m: 0 });
     expect(body.source).toMatchObject({ dataset: "queria/routes" });
   });
 
@@ -333,7 +333,7 @@ describe("POST /v1/matrix", () => {
   it("refuses too many points, too many minutes and a GET", async () => {
     const many = Array.from({ length: 11 }, () => east(0));
 
-    // 車は少ない側の地点数 × max_minutes が 300 まで。11 地点なら 27 分までは受ける (既定は上限の 45 分)
+    // 車は少ない側の地点数 × max_minutes が 300 まで。11 地点なら 27 分までは受ける (車の既定は上限の 45 分)
     expect((await post({ sources: many, targets: many, mode: "car" })).status).toBe(400);
     expect(
       (await post({ sources: many, targets: many, mode: "car", max_minutes: 27 })).status,
@@ -410,8 +410,24 @@ describe("POST /v1/route", () => {
     expect(away.status).toBe(404);
     expect(((await away.json()) as RouteBody).error.message).toMatch(/^points\[1\]/);
 
-    // 車の上限は 30 分。試験の道は 100m に 75 秒なので、3,700m (46 分) は着かない
-    const far = await postRoute({ points: [east(-1900), east(1800)], mode: "car" });
+    // 車の上限は 60 分。100m に 150 秒かかる道なら、3,700m (92.5 分) は着かない
+    const { network: slow } = memoryNetwork(
+      lon,
+      lon.map(() => ORIGIN.lat),
+      twoWay(lon.slice(1).map((_, i) => [i, i + 1, 150])),
+    );
+    const far = await makeApp(
+      async () => ({ version: "v", network: () => slow }),
+      loadStats,
+    ).request(
+      "/v1/route",
+      {
+        method: "POST",
+        body: JSON.stringify({ points: [east(-1900), east(1800)], mode: "car" }),
+        headers: { "Content-Type": "application/json" },
+      },
+      env,
+    );
     expect(far.status).toBe(404);
     expect(((await far.json()) as RouteBody).error.message).toMatch(
       /^points\[0\] から points\[1\]/,

@@ -46,7 +46,7 @@ export type Env = {
   KEYS?: KeyService;
 };
 
-const API_VERSION = "0.4.0";
+const API_VERSION = "0.5.0";
 const RATE_LIMIT =
   "無料のキーは 1 分に 300 回・1 日 5 万回、Pro のキーは 1 分に 3,000 回、キーなしは IP アドレスごとに 1 分に 10 回・1 日 100 回まで";
 const ATTRIBUTION = ["© OpenStreetMap contributors", "出典: 国土地理院 (標高タイル)"];
@@ -69,20 +69,22 @@ const CENSUS_KEYS = CENSUS_COLUMNS.map((c) => c.replace(/^census_/, ""));
 export const AREA_LIMITS = { radiusM: 10_000, meshes: 20_000, vertices: 20_000 } as const;
 /**
  * POST /v1/stats で複数の地点を渡すときの上限。points は地点の数。到達圏は 1 回の呼び出しの計算量を、上限の分数の到達圏に換算した数で抑える
- * (到達圏の計算の時間とメモリは分数の 2 乗ほど)。徒歩は 60 分でも 20 地点、車は 30 分で 5 地点・15 分で 20 地点まで。
- * 車 30 分の到達圏 1 個は東京都心で 1.9 秒 (README.md の「API」の表) なので、計算は 10 秒ほどに収まる
+ * (到達圏の計算の時間とメモリは分数の 2 乗ほど)。徒歩は 60 分でも 20 地点、車は 60 分で 1 地点・30 分で 4 地点・15 分で 16 地点まで。
+ * 車 60 分の到達圏 1 個は東京都心で 10.9 秒 (README.md の「API」の表)
  */
-export const POINTS_LIMITS = { points: 20, walk: 20, car: 2 } as const;
+export const POINTS_LIMITS = { points: 20, walk: 20, car: 1 } as const;
 /** 限界値商圏で半径を広げる刻み (m) */
 const RADIUS_STEP = 50;
 
 /**
  * 移動手段ごとの分数の上限と、到達圏を塗るマスの大きさ (度)。車は範囲が広いのでマスを粗くする。
  * mb は上限の分数で計算するときに持つメモリ (読んだ経路タイルを含む)。東京都心 (新宿駅) で測った値 (README.md の「API」の表)
+ * pathMinutes は経路・所要時間の上限。道のりをたどるために探索したタイルを全部持つので、車は 60 分だと
+ * 110MB ほどになり isolate に収まらない (45 分で 70MB)
  */
 export const MODES = {
-  walk: { maxMinutes: 60, spacing: 30, mb: 20 },
-  car: { maxMinutes: 45, spacing: 50, mb: 75 },
+  walk: { maxMinutes: 60, pathMinutes: 60, spacing: 30, mb: 20 },
+  car: { maxMinutes: 60, pathMinutes: 45, spacing: 50, mb: 70 },
 } as const;
 
 /**
@@ -100,6 +102,12 @@ export const MATRIX_LIMITS = {
  * それだけで 60MB ほど持つので、足して isolate の 128MB に収まる量にする
  */
 const MATRIX_TILE_BYTES = 24e6;
+
+/**
+ * 到達圏で、経路タイルの置き場が持つ量 (節点と移動手段のアーカイブそれぞれ)。探索は読んだタイルを自分で持ち、
+ * 輪郭を引くときは 1 枚ずつ読み直すので、置き場には近くの数枚だけ持たせて、読み終えたタイルを手放す
+ */
+const ISOCHRONE_TILE_BYTES = 8e6;
 
 /** 経路の地点数 (出発地・経由地・目的地) の上限。区間ごとに 1 回探索するので、車の上限の分数の区間を並べても 20 秒ほどに収まる数にする */
 export const ROUTE_POINTS = 10;
@@ -469,12 +477,15 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       throw new Unavailable("経路タイルを読めません", { cause: e });
     });
     const compute = () =>
-      isochrone(loaded.network(profileOf(mode, slope), { direction }), {
-        center: { lng, lat },
-        minutes: tileMinutes,
-        spacing,
-        direction,
-      });
+      isochrone(
+        loaded.network(profileOf(mode, slope), { direction, maxBytes: ISOCHRONE_TILE_BYTES }),
+        {
+          center: { lng, lat },
+          minutes: tileMinutes,
+          spacing,
+          direction,
+        },
+      );
     const geometry = await budget(memoryOf(mode, tileMinutes), compute, waitUntilOf(c));
     const found = stats.length
       ? await statsIn(
@@ -515,7 +526,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     .object({
       lng: z.number(),
       lat: z.number(),
-      distance_m: z.number().openapi({
+      snap_distance_m: z.number().openapi({
         description: "渡した地点から道に寄せた地点までの直線距離 (m)。所要時間には入らない",
       }),
     })
@@ -532,7 +543,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         .positive()
         .optional()
         .openapi({
-          description: `これより遠い組は null にする。小さくすると速く返る。既定と上限は到達圏と同じ (徒歩 ${MODES.walk.maxMinutes} 分、車 ${MODES.car.maxMinutes} 分)`,
+          description: `これより遠い組は null にする。小さくすると速く返る。既定と上限は徒歩 ${MODES.walk.pathMinutes} 分、車 ${MODES.car.pathMinutes} 分`,
         }),
       slope: z.boolean().default(true).openapi({ description: "徒歩だけ。false なら坂を入れない" }),
       walk_speed: z
@@ -591,7 +602,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   app.openapi(matrixRoute, async (c) => {
     const { sources, targets, mode, max_minutes, slope, walk_speed } = c.req.valid("json");
     const scale = scaleOf(mode, walk_speed);
-    const maxMinutes = Math.floor((MODES[mode].maxMinutes / scale) * 10) / 10;
+    const maxMinutes = Math.floor((MODES[mode].pathMinutes / scale) * 10) / 10;
     const limit = MATRIX_LIMITS[mode];
     const bad = (message: string) =>
       c.json({ error: { code: "invalid_request", message } }, 400, { "Cache-Control": "no-store" });
@@ -627,7 +638,9 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       waitUntilOf(c),
     );
     const snapped = (p: (typeof m.sources)[number]) =>
-      p ? { lng: round(p.lng, 6), lat: round(p.lat, 6), distance_m: Math.round(p.distance) } : null;
+      p
+        ? { lng: round(p.lng, 6), lat: round(p.lat, 6), snap_distance_m: Math.round(p.distance) }
+        : null;
     return c.json(
       {
         mode,
@@ -704,7 +717,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     description: [
       "出発地から経由地を順に通って目的地まで、最も早く着く道のりの線・長さ・所要時間を返す。",
       "地点は到達圏と同じく最も近い道に寄せ、その道の途中から数える。速さも到達圏・所要時間と同じ。",
-      `区間ごとの所要時間は到達圏の上限 (徒歩 ${MODES.walk.maxMinutes} 分、車 ${MODES.car.maxMinutes} 分。徒歩は分速 ${TILE_WALK_SPEED}m のときの値で、分速を変えると上限も変わる) まで。上限までに着かない区間と、近くに道が無い地点は 404 で返す。`,
+      `区間ごとの所要時間の上限は徒歩 ${MODES.walk.pathMinutes} 分、車 ${MODES.car.pathMinutes} 分 (徒歩は分速 ${TILE_WALK_SPEED}m のときの値で、分速を変えると上限も変わる) まで。上限までに着かない区間と、近くに道が無い地点は 404 で返す。`,
       "回数の上限は 1 回の呼び出しで 1 回と数える。",
     ].join(""),
     request: {
@@ -735,7 +748,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
           loaded.network(profileOf(mode, slope), { maxBytes: MATRIX_TILE_BYTES, direction: "out" }),
           {
             points,
-            maxMinutes: MODES[mode].maxMinutes,
+            maxMinutes: MODES[mode].pathMinutes,
           },
         ),
       waitUntilOf(c),
@@ -750,7 +763,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     const missing = r.legs.findIndex((leg) => !leg);
     if (missing >= 0)
       return notFound(
-        `points[${missing}] から points[${missing + 1}] まで、${Math.floor((MODES[mode].maxMinutes / scale) * 10) / 10} 分までに着く道がありません`,
+        `points[${missing}] から points[${missing + 1}] まで、${Math.floor((MODES[mode].pathMinutes / scale) * 10) / 10} 分までに着く道がありません`,
       );
     // 区間の境の点は 1 つにまとめる。経由地を出るときと着くときで寄せた道が違えば、2 点とも残す
     const coordinates = legs.flatMap((leg, i) => {
@@ -779,7 +792,11 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
           })),
           points: r.points.map((p) =>
             p
-              ? { lng: round(p.lng, 6), lat: round(p.lat, 6), distance_m: Math.round(p.distance) }
+              ? {
+                  lng: round(p.lng, 6),
+                  lat: round(p.lat, 6),
+                  snap_distance_m: Math.round(p.distance),
+                }
               : null,
           ),
         },
@@ -1066,12 +1083,18 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
             memoryOf(mode, tileMinutes),
             async () =>
               use(
-                await isochrone(loaded.network(profileOf(mode, slope), { direction }), {
-                  center,
-                  minutes: tileMinutes,
-                  spacing: MODES[mode].spacing,
-                  direction,
-                }),
+                await isochrone(
+                  loaded.network(profileOf(mode, slope), {
+                    direction,
+                    maxBytes: ISOCHRONE_TILE_BYTES,
+                  }),
+                  {
+                    center,
+                    minutes: tileMinutes,
+                    spacing: MODES[mode].spacing,
+                    direction,
+                  },
+                ),
               ),
             waitUntilOf(c),
           ),
@@ -1296,7 +1319,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         memoryOf(travel, searchMinutes),
         async () => {
           const drawAt = await isochroneLevels(
-            loaded.network(profileOf(travel, slope), { direction }),
+            loaded.network(profileOf(travel, slope), { direction, maxBytes: ISOCHRONE_TILE_BYTES }),
             {
               center: { lng, lat },
               minutes: searchMinutes,

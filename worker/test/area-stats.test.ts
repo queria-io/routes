@@ -307,7 +307,7 @@ describe("POST /v1/stats with points", () => {
       points: Array.from({ length: 15 }, () => ORIGIN),
       isochrone: { mode: "car", minutes: 15 },
     });
-    const long = await compare({ points: [ORIGIN], isochrone: { mode: "car", minutes: 46 } });
+    const long = await compare({ points: [ORIGIN], isochrone: { mode: "car", minutes: 61 } });
     const meshes = await compare({ points: [ORIGIN], radius_m: 500, stats: ["meshes"] });
     const both = await compare({ points: [ORIGIN], radius_m: 500, isochrone: { minutes: 5 } });
     const neither = await compare({ points: [ORIGIN] });
