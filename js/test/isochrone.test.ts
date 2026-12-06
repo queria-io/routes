@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { MultiPolygon } from "../src/contour";
 import { isochrone, isochroneLevels } from "../src/isochrone";
 import { nodeKey, reachedCount, search } from "../src/search";
-import { parseProfileTile } from "../src/tiles";
+import { parseProfileTile, sectionOf } from "../src/tiles";
 import { encodeProfileTile, memoryNetwork, twoWay } from "./fixture";
 
 /** The middle of one zoom-12 tile, so that the test roads stay inside it */
@@ -26,10 +26,21 @@ describe("tiles", () => {
   it("reads both sections of a one-way arc", () => {
     const g = parseProfileTile(encodeProfileTile(3, [{ from: 0, to: 2, seconds: 12.5, startable: false }]));
 
-    expect([...g.out.first]).toEqual([0, 1, 1, 1]);
-    expect([...g.in.first]).toEqual([0, 0, 0, 1]);
-    expect([g.out.head[0], g.out.time[0], g.out.attr[0]]).toEqual([2, 125, 0]);
-    expect(g.in.head[0]).toBe(0);
+    const [out, back] = [sectionOf(g, "out"), sectionOf(g, "in")];
+
+    expect([...out.first]).toEqual([0, 1, 1, 1]);
+    expect([...back.first]).toEqual([0, 0, 0, 1]);
+    expect([out.head[0], out.time[0], out.attr[0]]).toEqual([2, 125, 0]);
+    expect(back.head[0]).toBe(0);
+  });
+
+  it("keeps only the arcs of one direction when asked", () => {
+    const encoded = encodeProfileTile(3, [{ from: 0, to: 2, seconds: 12.5 }]);
+    const g = parseProfileTile(encoded, "in");
+
+    expect(g.out).toBeUndefined();
+    expect([...sectionOf(g, "in").first]).toEqual([0, 0, 0, 1]);
+    expect(() => sectionOf(g, "out")).toThrow();
   });
 });
 
@@ -143,5 +154,27 @@ describe("Valhalla isochrone cases", () => {
 
     expect(at(0.65)).toBe(true);
     expect([at(0.72), at(1)]).toEqual([false, false]);
+  });
+});
+
+describe("networks keeping one direction", () => {
+  // A 6 × 6 grid 100 m apart: two-way roads east-west, one-way roads north on even columns and south on odd ones
+  const N = 6;
+  const kx = 111_320 * Math.cos((ORIGIN.lat * Math.PI) / 180);
+  const at = (i: number) => [ORIGIN.lng + ((i % N) * 100) / kx, ORIGIN.lat + (Math.floor(i / N) * 100) / 110_574];
+  const lon = Array.from({ length: N * N }, (_, i) => at(i)[0]);
+  const lat = Array.from({ length: N * N }, (_, i) => at(i)[1]);
+  const arcs = Array.from({ length: N * N }, (_, i) => [
+    ...(i % N < N - 1 ? twoWay([[i, i + 1, 75]]) : []),
+    ...(i < N * (N - 1) ? [(i % N) % 2 ? { from: i + N, to: i, seconds: 60 } : { from: i, to: i + N, seconds: 60 }] : []),
+  ]).flat();
+  const center = { lng: lon[14] + 20 / kx, lat: lat[14] + 30 / 110_574 };
+
+  it("draw the same isochrones as the network with both", async () => {
+    for (const direction of ["in", "out"] as const) {
+      const both = await isochrone(memoryNetwork(lon, lat, arcs).network, { center, minutes: 4, direction });
+      const one = await isochrone(memoryNetwork(lon, lat, arcs, direction).network, { center, minutes: 4, direction });
+      expect(one).toEqual(both);
+    }
   });
 });

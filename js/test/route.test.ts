@@ -57,3 +57,14 @@ describe("route", () => {
     expect(r.points[2]).toBeUndefined();
   });
 });
+
+describe("a network keeping only the out arcs", () => {
+  it("gives the same routes and matrix as the network with both", async () => {
+    const { network: out } = memoryNetwork(xs.map(lngAt), xs.map(() => ORIGIN.lat), twoWay(xs.slice(1).map((_, i) => [i, i + 1, 75])), "out");
+    const points = [at(-1500), at(350), at(-200)];
+
+    expect(await route(out, { points, maxMinutes: 60 })).toEqual(await route(walk, { points, maxMinutes: 60 }));
+    const pairs = { sources: [at(-50)], targets: points, maxMinutes: 60 };
+    expect(await matrix(out, pairs)).toEqual(await matrix(walk, pairs));
+  });
+});

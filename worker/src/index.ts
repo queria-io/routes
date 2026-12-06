@@ -72,17 +72,17 @@ export const AREA_LIMITS = { radiusM: 10_000, meshes: 20_000, vertices: 20_000 }
  * (到達圏の計算の時間とメモリは分数の 2 乗ほど)。徒歩は 60 分でも 20 地点、車は 30 分で 5 地点・15 分で 20 地点まで。
  * 車 30 分の到達圏 1 個は東京都心で 1.9 秒 (README.md の「API」の表) なので、計算は 10 秒ほどに収まる
  */
-export const POINTS_LIMITS = { points: 20, walk: 20, car: 5 } as const;
+export const POINTS_LIMITS = { points: 20, walk: 20, car: 2 } as const;
 /** 限界値商圏で半径を広げる刻み (m) */
 const RADIUS_STEP = 50;
 
 /**
  * 移動手段ごとの分数の上限と、到達圏を塗るマスの大きさ (度)。車は範囲が広いのでマスを粗くする。
- * mb は上限の分数で計算するときに持つ経路タイルのメモリ。東京都心 (新宿駅) で測った値 (README.md の「API」の表)
+ * mb は上限の分数で計算するときに持つメモリ (読んだ経路タイルを含む)。東京都心 (新宿駅) で測った値 (README.md の「API」の表)
  */
 export const MODES = {
   walk: { maxMinutes: 60, spacing: 30, mb: 20 },
-  car: { maxMinutes: 30, spacing: 50, mb: 80 },
+  car: { maxMinutes: 45, spacing: 50, mb: 75 },
 } as const;
 
 /**
@@ -469,7 +469,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       throw new Unavailable("経路タイルを読めません", { cause: e });
     });
     const compute = () =>
-      isochrone(loaded.network(profileOf(mode, slope)), {
+      isochrone(loaded.network(profileOf(mode, slope), { direction }), {
         center: { lng, lat },
         minutes: tileMinutes,
         spacing,
@@ -608,11 +608,18 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     const m = await budget(
       BUDGET_MB,
       () =>
-        matrix(loaded.network(profileOf(mode, slope), { maxBytes: MATRIX_TILE_BYTES }), {
-          sources,
-          targets,
-          maxMinutes: max * scale,
-        }),
+        // 探索は少ない側の地点から 1 方向だけなので、その向きの辺だけを読む (matrix と同じ決め方)
+        matrix(
+          loaded.network(profileOf(mode, slope), {
+            maxBytes: MATRIX_TILE_BYTES,
+            direction: sources.length <= targets.length ? "out" : "in",
+          }),
+          {
+            sources,
+            targets,
+            maxMinutes: max * scale,
+          },
+        ),
       waitUntilOf(c),
     );
     const snapped = (p: (typeof m.sources)[number]) =>
@@ -719,10 +726,13 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     const r = await budget(
       BUDGET_MB,
       () =>
-        route(loaded.network(profileOf(mode, slope), { maxBytes: MATRIX_TILE_BYTES }), {
-          points,
-          maxMinutes: MODES[mode].maxMinutes,
-        }),
+        route(
+          loaded.network(profileOf(mode, slope), { maxBytes: MATRIX_TILE_BYTES, direction: "out" }),
+          {
+            points,
+            maxMinutes: MODES[mode].maxMinutes,
+          },
+        ),
       waitUntilOf(c),
     );
     const notFound = (message: string) =>
@@ -1051,7 +1061,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
             memoryOf(mode, tileMinutes),
             async () =>
               use(
-                await isochrone(loaded.network(profileOf(mode, slope)), {
+                await isochrone(loaded.network(profileOf(mode, slope), { direction }), {
                   center,
                   minutes: tileMinutes,
                   spacing: MODES[mode].spacing,
@@ -1280,12 +1290,15 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       return budget(
         memoryOf(travel, searchMinutes),
         async () => {
-          const drawAt = await isochroneLevels(loaded.network(profileOf(travel, slope)), {
-            center: { lng, lat },
-            minutes: searchMinutes,
-            spacing: MODES[travel].spacing,
-            direction,
-          });
+          const drawAt = await isochroneLevels(
+            loaded.network(profileOf(travel, slope), { direction }),
+            {
+              center: { lng, lat },
+              minutes: searchMinutes,
+              spacing: MODES[travel].spacing,
+              direction,
+            },
+          );
           return search(
             Math.floor(searchMinutes / scale),
             (step) => drawAt(step * scale),

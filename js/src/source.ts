@@ -75,6 +75,11 @@ export interface NetworkOptions {
   size?: number;
   /** Bytes of tiles kept per archive. Unlimited by default */
   maxBytes?: number;
+  /**
+   * Keep only the arcs of this direction (see parseProfileTile): halves the memory of a profile
+   * that is not symmetric. Searches can then go only this way; snapping works either way
+   */
+  direction?: "out" | "in";
 }
 
 /** Header and directories are kept only once read, so a failed read is tried again */
@@ -106,7 +111,7 @@ export function pmtilesNetworks(
   const profiles = new Map<string, Network["profile"]>();
   return (profile) => {
     const known = profiles.get(profile);
-    const read = known ?? fromArchive(archive(source(profile)), parseProfileTile, options);
+    const read = known ?? fromArchive(archive(source(profile)), (b) => parseProfileTile(b, options.direction), options);
     if (!known) profiles.set(profile, read);
     return { nodes, profile: read };
   };
