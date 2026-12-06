@@ -14,7 +14,7 @@ importers:
       '@queria-io/fdl-js':
         specifier: ^0.22.0
         version: 0.22.0
-      '@queria-io/routing':
+      '@queria-io/routes':
         specifier: link:../js
         version: link:../js
       hono:

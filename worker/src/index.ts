@@ -1,7 +1,7 @@
 // 到達圏と所要時間の API。地点から徒歩・車で何分で行けるか (来られるか) の範囲を GeoJSON で返し (/v1/isochrone)、
 // 地点から地点への所要時間をまとめて返す (/v1/matrix) (README.md)。円や渡された多角形の中の人口・世帯・施設を返し
 // (/v1/stats)、人口などが目標に届く分数か半径を探す (/v1/threshold)。
-// 計算は @queria-io/routing で、ブラウザで計算するときと同じコード。この Worker は入口として、キーの照合と
+// 計算は @queria-io/routes で、ブラウザで計算するときと同じコード。この Worker は入口として、キーの照合と
 // 経路タイルの読み先だけを持つ。応答は Queria の API で共通の形 (snake_case・source・{"error":{"code","message"}})
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
 import {
@@ -10,7 +10,7 @@ import {
   matrix,
   meshShares,
   type MultiPolygon,
-} from "@queria-io/routing";
+} from "@queria-io/routes";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
@@ -950,7 +950,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     openapi: "3.1.0",
     security: [{ ApiKeyQuery: [] }, { ApiKeyBearer: [] }, {}],
     info: {
-      title: "Queria Routing",
+      title: "Queria Routes",
       version: API_VERSION,
       description: [
         "道路網から到達圏 (地点から徒歩・車で何分で行けるかの範囲) と地点間の所要時間を計算する API。",
@@ -958,7 +958,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         "- `POST /v1/matrix`: 出発地から目的地への所要時間をまとめて返す",
         "- `GET /v1/stats`・`POST /v1/stats`: 円や渡した多角形の中の人口・世帯・施設を返す",
         "- `GET /v1/threshold`: 人口などが目標に届く到達圏の分数か円の半径を返す (限界値商圏)",
-        "計算は npm の `@queria-io/routing` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
+        "計算は npm の `@queria-io/routes` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
         "API キーを `key` のクエリか `Authorization: Bearer` で渡す。キーは [queria.io](https://queria.io/settings/developer-keys) でログインして発行する。ブラウザから呼ぶときは、呼び出し元の Origin をキーに登録する。",
         `呼び出しの回数の上限は、${RATE_LIMIT}。結果を公開するときは \`source.attribution\` の出典も表示する。`,
         "`info.version` はセマンティックバージョニングで付ける。1.0.0 より前は互換性を約束しない。",
@@ -980,7 +980,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Queria Routing API</title>
+  <title>Queria Routes API</title>
   </head>
   <body>
   <script id="api-reference" data-url="/openapi.json"></script>

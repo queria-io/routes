@@ -22,7 +22,7 @@ jobs:
       id-token: write
     uses: queria-io/dataset-shared/.github/workflows/sync.yml@main
     with:
-      dataset_name: routing
+      dataset_name: routes
       timeout_minutes: 150
       # 抽出 (約 2.5GB)、節点の位置の索引 (約 6GB) と経路タイルを手元に書く
       free_disk: true

@@ -1,4 +1,4 @@
-// 経路タイルの置き場。Queria の routing データセット (FDL のリポジトリ) の refs/heads/main が指すバージョンの
+// 経路タイルの置き場。Queria の routes データセット (FDL のリポジトリ) の refs/heads/main が指すバージョンの
 // main.tiles (アーカイブごとに name とアセットの sha256) を読み、PMTiles をアセットから HTTP の Range で読む。
 // 経路タイルを作り直して main が進めば、デプロイなしで読む先が切り替わる
 import {
@@ -12,7 +12,7 @@ import {
   tableFiles,
   type Version,
 } from "@queria-io/fdl-js";
-import { type Network, type NetworkOptions, pmtilesNetwork } from "@queria-io/routing";
+import { type Network, type NetworkOptions, pmtilesNetwork } from "@queria-io/routes";
 import type { Source } from "pmtiles";
 
 export const TILES_TABLE = "main.tiles";
@@ -21,7 +21,7 @@ export const TILES_TABLE = "main.tiles";
 export class Unavailable extends Error {}
 
 /** 応答に載せるバージョン (データセット名-日付-ID の頭 8 桁) */
-export const versionName = (v: Version, name = "routing"): string =>
+export const versionName = (v: Version, name = "routes"): string =>
   `${name}-${v.record.created_at.slice(0, 10).replaceAll("-", "")}-${v.record.id.slice(0, 8)}`;
 
 /** 移動手段ごとの道路網。呼ぶたびに新しく作り、読んだタイルはその計算の間だけ持つ */
@@ -56,7 +56,7 @@ export type RangeCache = Pick<Cache, "match" | "put">;
 export const assetSource = (store: Store, sha256: string, cache?: RangeCache): Source => ({
   getKey: () => sha256,
   getBytes: async (offset, length) => {
-    const url = `https://routing.invalid/assets/${sha256}/${offset}-${length}`;
+    const url = `https://routes.invalid/assets/${sha256}/${offset}-${length}`;
     const hit = await cache?.match(url).catch(() => undefined);
     if (hit) return { data: await hit.arrayBuffer() };
     const data = await store.range(`assets/${sha256}`, offset, length);

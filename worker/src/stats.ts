@@ -1,5 +1,5 @@
 // 到達圏の中の人口・世帯・施設 (stats)。Queria の area_profile データセットの profile.mesh_250m (国勢調査の 250m メッシュ
-// ごとの人口と世帯、施設の件数) を、到達圏が重なる面積の割合 (@queria-io/routing の meshShares) で按分して合計する。
+// ごとの人口と世帯、施設の件数) を、到達圏が重なる面積の割合 (@queria-io/routes の meshShares) で按分して合計する。
 // メッシュの中では人が一様に住んでいると仮定する。施設は按分せず、到達圏の端のメッシュだけ profile.mesh_250m_facility の
 // 点が到達圏に入るかで数える
 import {
@@ -14,7 +14,7 @@ import {
   tableFiles,
   type Version,
 } from "@queria-io/fdl-js";
-import type { MeshShare, MultiPolygon } from "@queria-io/routing";
+import type { MeshShare, MultiPolygon } from "@queria-io/routes";
 
 import { Unavailable, versionName } from "./source";
 
