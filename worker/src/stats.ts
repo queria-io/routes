@@ -74,7 +74,26 @@ export const FACILITY_COLUMNS = [
   "education_count",
 ] as const;
 
-type Column = (typeof CENSUS_COLUMNS)[number] | (typeof FACILITY_COLUMNS)[number];
+/**
+ * パーセンタイルの列 (profile.mesh_250m の <指標>_pct_national・_pct_prefecture・_pct_city)。
+ * 全国・同じ都道府県・同じ市区町村のメッシュの中で、値がこのメッシュより小さいメッシュの割合 (0〜100)。
+ * 応答の名前と、データセットの指標の列
+ */
+const PERCENTILE_OF = {
+  population: "census_population",
+  aged_65_over_rate: "census_aged_65_over_rate",
+  facilities: "facility_count",
+} as const;
+const SCOPES = ["national", "prefecture", "city"] as const;
+
+export const PERCENTILE_COLUMNS = Object.values(PERCENTILE_OF).flatMap((c) =>
+  SCOPES.map((s) => `${c}_pct_${s}` as const),
+);
+
+type Column =
+  | (typeof CENSUS_COLUMNS)[number]
+  | (typeof FACILITY_COLUMNS)[number]
+  | (typeof PERCENTILE_COLUMNS)[number];
 
 export type MeshRow = { mesh_code: string } & Partial<Record<Column, number | bigint | null>>;
 
@@ -92,7 +111,8 @@ export type FacilityPoint = {
  */
 export type MeshTable = {
   version: string;
-  rows: (codes: string[]) => Promise<MeshRow[]>;
+  /** withPercentile が true のときだけパーセンタイルの列も読む (meshes を求められたとき) */
+  rows: (codes: string[], withPercentile?: boolean) => Promise<MeshRow[]>;
   points: (codes: string[]) => Promise<FacilityPoint[]>;
 };
 
@@ -172,11 +192,28 @@ export type MeshValue = {
   population: number | null;
   households: number | null;
   facilities: number | null;
+  percentile: Record<keyof typeof PERCENTILE_OF, Percentile>;
 };
+
+/** 全国・都道府県・市区町村の中のパーセンタイル */
+export type Percentile = Record<(typeof SCOPES)[number], number | null>;
 
 const num = (v: number | bigint | null | undefined) => (v == null ? null : Number(v));
 
-/** 重なる割合は小数 4 桁に丸める。行の無いメッシュは値を null にする */
+const percentileOf = (row: MeshRow | undefined) => {
+  const of = (column: (typeof PERCENTILE_OF)[keyof typeof PERCENTILE_OF]): Percentile => ({
+    national: num(row?.[`${column}_pct_national`]),
+    prefecture: num(row?.[`${column}_pct_prefecture`]),
+    city: num(row?.[`${column}_pct_city`]),
+  });
+  return {
+    population: of(PERCENTILE_OF.population),
+    aged_65_over_rate: of(PERCENTILE_OF.aged_65_over_rate),
+    facilities: of(PERCENTILE_OF.facilities),
+  };
+};
+
+/** 重なる割合は小数 4 桁に丸める。行の無いメッシュは値とパーセンタイルを null にする */
 export const meshValuesOf = (shares: MeshShare[], rows: MeshRow[]): MeshValue[] => {
   const byCode = byCodeOf(rows);
   return shares.map(({ code, share }) => {
@@ -187,6 +224,7 @@ export const meshValuesOf = (shares: MeshShare[], rows: MeshRow[]): MeshValue[] 
       population: num(row?.census_population),
       households: num(row?.census_households),
       facilities: num(row?.facility_count),
+      percentile: percentileOf(row),
     };
   });
 };
@@ -239,8 +277,13 @@ export const fromMeshDataset = (dataset: string, options: HttpOptions = {}): Loa
     const pointColumns = ["mesh_code", "longitude", "latitude", "category"];
     return {
       version: versionName(v, dataset.split("/").at(-1)!),
-      rows: async (codes) =>
-        codes.length ? readRows<MeshRow>(store, meshFiles, codes, meshColumns) : [],
+      rows: async (codes, withPercentile = false) =>
+        codes.length
+          ? readRows<MeshRow>(store, meshFiles, codes, [
+              ...meshColumns,
+              ...(withPercentile ? PERCENTILE_COLUMNS : []),
+            ])
+          : [],
       points: async (codes) => {
         if (!codes.length) return [];
         if (!pointFiles) throw new Unavailable(`${FACILITY_TABLE} is missing`);

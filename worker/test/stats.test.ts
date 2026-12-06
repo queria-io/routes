@@ -92,6 +92,8 @@ describe("facilitiesOf", () => {
 });
 
 describe("meshValuesOf", () => {
+  const none = { national: null, prefecture: null, city: null };
+
   it("returns each mesh's share and its values before apportioning", () => {
     expect(
       meshValuesOf(
@@ -99,11 +101,38 @@ describe("meshValuesOf", () => {
           { code: "5339452611", share: 0.123456 },
           { code: "5339452612", share: 1 },
         ],
-        [{ mesh_code: "5339452611", census_population: 80n, facility_count: 3n }],
+        [
+          {
+            mesh_code: "5339452611",
+            census_population: 80n,
+            facility_count: 3n,
+            census_population_pct_national: 41.2,
+            census_population_pct_prefecture: 30.5,
+            census_population_pct_city: 12,
+          },
+        ],
       ),
     ).toEqual([
-      { mesh_code: "5339452611", share: 0.1235, population: 80, households: null, facilities: 3 },
-      { mesh_code: "5339452612", share: 1, population: null, households: null, facilities: null },
+      {
+        mesh_code: "5339452611",
+        share: 0.1235,
+        population: 80,
+        households: null,
+        facilities: 3,
+        percentile: {
+          population: { national: 41.2, prefecture: 30.5, city: 12 },
+          aged_65_over_rate: none,
+          facilities: none,
+        },
+      },
+      {
+        mesh_code: "5339452612",
+        share: 1,
+        population: null,
+        households: null,
+        facilities: null,
+        percentile: { population: none, aged_65_over_rate: none, facilities: none },
+      },
     ]);
   });
 });

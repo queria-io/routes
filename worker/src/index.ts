@@ -268,12 +268,29 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
             population: z.number().int().nullable(),
             households: z.number().int().nullable(),
             facilities: z.number().int().nullable(),
+            percentile: z
+              .object(
+                Object.fromEntries(
+                  ["population", "aged_65_over_rate", "facilities"].map((k) => [
+                    k,
+                    z.object({
+                      national: z.number().nullable(),
+                      prefecture: z.number().nullable(),
+                      city: z.number().nullable(),
+                    }),
+                  ]),
+                ),
+              )
+              .openapi({
+                description:
+                  "メッシュの人口・高齢化率・施設の件数の、全国・同じ都道府県・同じ市区町村 (政令指定都市は区) の 250m メッシュの中のパーセンタイル (0〜100、小数 1 桁)。このメッシュ以外の値のあるメッシュのうち、値がこのメッシュより小さいものの割合。人口と高齢化率は国勢調査のメッシュ、施設は人口か施設のあるメッシュと比較する。値の無いメッシュと、比較するメッシュの無いときは null",
+              }),
           }),
         )
         .optional()
         .openapi({
           description:
-            "範囲が重なる 250m メッシュごとの割合と、按分する前のメッシュの値 (人口・世帯・施設の件数)。地図に塗るときに使う。行の無いメッシュは値が null",
+            "範囲が重なる 250m メッシュごとの割合と、按分する前のメッシュの値 (人口・世帯・施設の件数) とパーセンタイル。地図に塗るときに使う。行の無いメッシュは値が null",
         }),
     })
     .openapi("Stats");
