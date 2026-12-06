@@ -1,5 +1,5 @@
 $schema: https://tabledoc.queria.io/schemas/dataset/v1.json
-name: routing
+name: routes
 title: 経路タイル
 description: |-
   日本の道路網を地図タイルに分けた経路タイル（PMTiles）です。徒歩・車で、ある地点から何分で行けるか（到達圏）を、ブラウザやサーバーレス環境で計算するために使います。毎月、OpenStreetMap の日本の抽出から作り直しています。
