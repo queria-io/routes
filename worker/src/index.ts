@@ -1,5 +1,5 @@
 // 2 つの API を 1 つの Worker で受け、ホストで振り分ける (README.md)。
-// routing.queria.io は到達圏と所要時間の API。地点から徒歩・車で何分で行けるか (来られるか) の範囲を GeoJSON で返し
+// routes.queria.io (別名 routing.queria.io) は到達圏と所要時間の API。地点から徒歩・車で何分で行けるか (来られるか) の範囲を GeoJSON で返し
 // (/v1/isochrone)、地点から地点への所要時間をまとめて返す (/v1/matrix)。
 // analytics.queria.io は範囲の中の集計の API。円や渡された多角形の中の人口・世帯・施設を返し (/v1/stats)、
 // 人口などが目標に届く分数か半径を探す (/v1/threshold)。
