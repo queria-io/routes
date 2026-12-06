@@ -300,14 +300,14 @@ describe("POST /v1/stats with points", () => {
       radius_m: 500,
     });
     const driving = await compare({
-      points: Array.from({ length: 6 }, () => ORIGIN),
+      points: Array.from({ length: 5 }, () => ORIGIN),
       isochrone: { mode: "car", minutes: 30 },
     });
     const fifteen = await compare({
-      points: Array.from({ length: 20 }, () => ORIGIN),
+      points: Array.from({ length: 15 }, () => ORIGIN),
       isochrone: { mode: "car", minutes: 15 },
     });
-    const long = await compare({ points: [ORIGIN], isochrone: { mode: "car", minutes: 31 } });
+    const long = await compare({ points: [ORIGIN], isochrone: { mode: "car", minutes: 46 } });
     const meshes = await compare({ points: [ORIGIN], radius_m: 500, stats: ["meshes"] });
     const both = await compare({ points: [ORIGIN], radius_m: 500, isochrone: { minutes: 5 } });
     const neither = await compare({ points: [ORIGIN] });
@@ -316,6 +316,6 @@ describe("POST /v1/stats with points", () => {
     expect(
       [many, driving, fifteen, long, meshes, both, neither, center].map((r) => r.status),
     ).toEqual([400, 400, 200, 400, 400, 400, 400, 400]);
-    expect(driving.body.error.message).toContain("5 地点");
+    expect(driving.body.error.message).toContain("4 地点");
   });
 });

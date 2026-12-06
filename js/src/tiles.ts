@@ -20,8 +20,9 @@ export interface ProfileTile {
   symmetric: boolean;
   extTile: Uint32Array;
   extLocal: Uint32Array;
-  out: Section;
-  in: Section;
+  /** Undefined when the tile was read keeping only the arcs of the other direction */
+  out?: Section;
+  in?: Section;
 }
 
 const magic = (bytes: Uint8Array, expected: string) => {
@@ -50,7 +51,21 @@ export function parseNodeTile(buffer: ArrayBuffer): NodeTile {
   return { n, lon: r.array(Int32Array, n), lat: r.array(Int32Array, n) };
 }
 
-export function parseProfileTile(buffer: ArrayBuffer): ProfileTile {
+/** The section of a direction, or an error when the tile was read without it */
+export function sectionOf(g: ProfileTile, direction: "out" | "in"): Section {
+  const s = g[direction];
+  if (!s) throw new Error(`the network keeps only the arcs of the other direction, not ${direction}`);
+  return s;
+}
+
+const copy = (s: Section): Section => ({ first: s.first.slice(), head: s.head.slice(), time: s.time.slice(), attr: s.attr.slice() });
+
+/**
+ * Reads a profile tile. With `keep`, only the arcs of that direction are kept, copied out of the
+ * buffer so that the buffer and the other direction's arcs are freed: half the memory of a profile
+ * that is not symmetric
+ */
+export function parseProfileTile(buffer: ArrayBuffer, keep?: "out" | "in"): ProfileTile {
   magic(new Uint8Array(buffer), "QRP1");
   const r = reader(buffer);
   const symmetric = (r.u32() & 1) === 1;
@@ -68,5 +83,8 @@ export function parseProfileTile(buffer: ArrayBuffer): ProfileTile {
     };
   };
   const out = section();
-  return { n, symmetric, extTile, extLocal, out, in: symmetric ? out : section() };
+  const back = symmetric ? out : section();
+  if (!keep || symmetric) return { n, symmetric, extTile, extLocal, out, in: back };
+  const kept = copy(keep === "out" ? out : back);
+  return { n, symmetric, extTile: extTile.slice(), extLocal: extLocal.slice(), [keep]: kept };
 }

@@ -1,7 +1,7 @@
 import { arcIndex, GRID } from "./arc-index.js";
 import { type Direction, headKey, localOf, nodeKey, reachedCount, search, tileOf } from "./search.js";
 import { type Network, tileAt } from "./source.js";
-import type { NodeTile } from "./tiles.js";
+import { type NodeTile, sectionOf } from "./tiles.js";
 
 export interface LngLat {
   lng: number;
@@ -80,7 +80,9 @@ async function starts(network: Network, center: LngLat, direction: Direction): P
       const g = await network.profile(tile);
       const n = coords.get(tile);
       if (!g || !n) continue;
-      const s = g.out;
+      // The out arcs v → h, or the in arcs read as h ← v when the tile was read without the out arcs
+      const reversed = !g.out;
+      const s = g.out ?? sectionOf(g, "in");
       const index = await arcIndex(network, tile, g);
       const [c0, c1, r0, r1] = index.cells(center.lng - radius / kx, center.lat - radius / ky, center.lng + radius / kx, center.lat + radius / ky);
       const seen = new Set<number>();
@@ -97,14 +99,16 @@ async function starts(network: Network, center: LngLat, direction: Direction): P
             const kh = headKey(g, tile, s, p);
             const b = lngLat(kh);
             if (!b) continue;
+            const a: [number, number] = [n.lon[v] * E7, n.lat[v] * E7];
             const [bx, by] = [(b[0] - center.lng) * kx, (b[1] - center.lat) * ky];
             const [dx, dy] = [bx - ax, by - ay];
             const len2 = dx * dx + dy * dy;
             const f = len2 > 0 ? Math.min(1, Math.max(0, -(ax * dx + ay * dy) / len2)) : 0;
             const d = Math.hypot(ax + dx * f, ay + dy * f);
             if (d > radius) continue;
-            const a: [number, number] = [n.lon[v] * E7, n.lat[v] * E7];
-            found.push({ d, pair: kv < kh ? `${kv}:${kh}` : `${kh}:${kv}`, v: kv, h: kh, w: s.time[p] / 600, f, a, b });
+            const pair = kv < kh ? `${kv}:${kh}` : `${kh}:${kv}`;
+            const w = s.time[p] / 600;
+            found.push(reversed ? { d, pair, v: kh, h: kv, w, f: 1 - f, a: b, b: a } : { d, pair, v: kv, h: kh, w, f, a, b });
           }
         }
       }
@@ -132,12 +136,18 @@ async function starts(network: Network, center: LngLat, direction: Direction): P
 
 /**
  * The point snapped to the nearest road that is not an isolated piece: one from which (`out`)
- * or to which (`in`) a search reaches enough nodes. Undefined when there is no road near it
+ * or to which (`in`) a search reaches enough nodes. On a network keeping only the arcs of the other
+ * direction, the reach is looked at that way. Undefined when there is no road near it
  */
 export async function snap(network: Network, center: LngLat, direction: Direction): Promise<Start | undefined> {
   const candidates = await starts(network, center, direction);
   for (const c of candidates) {
-    if (reachedCount(await search(network, c.origins, Infinity, direction, { maxNodes: MIN_REACH_NODES })) >= MIN_REACH_NODES) return c;
+    // A network keeping only the arcs of the other direction looks at the reach that way instead
+    const [first] = c.origins.keys();
+    const g = first === undefined ? undefined : await network.profile(tileOf(first));
+    const way: Direction = !g || g[direction] ? direction : direction === "out" ? "in" : "out";
+    const origins = way === direction ? c.origins : new Map(c.arcs.map((a) => [way === "out" ? a.h : a.v, 0]));
+    if (reachedCount(await search(network, origins, Infinity, way, { maxNodes: MIN_REACH_NODES })) >= MIN_REACH_NODES) return c;
   }
   return candidates[0];
 }

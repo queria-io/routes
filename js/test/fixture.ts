@@ -49,11 +49,11 @@ export const twoWay = (roads: [number, number, number][]): Arc[] =>
     { from: b, to: a, seconds },
   ]);
 
-export function memoryNetwork(lon: number[], lat: number[], arcs: Arc[]): { network: Network; tile: number } {
+export function memoryNetwork(lon: number[], lat: number[], arcs: Arc[], keep?: "out" | "in"): { network: Network; tile: number } {
   const tile = tileAt(lon[0], lat[0]);
   if (lon.some((x, i) => tileAt(x, lat[i]) !== tile)) throw new Error("fixture nodes must share one tile");
   const nodes = parseNodeTile(encodeNodeTile(lon, lat));
-  const profile = parseProfileTile(encodeProfileTile(lon.length, arcs));
+  const profile = parseProfileTile(encodeProfileTile(lon.length, arcs), keep);
   return {
     tile,
     network: {

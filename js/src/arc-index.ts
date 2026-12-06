@@ -3,14 +3,17 @@
 import { tileIdToZxy } from "pmtiles";
 import { headKey, localOf, tileOf } from "./search.js";
 import type { Network } from "./source.js";
-import type { NodeTile, ProfileTile } from "./tiles.js";
+import { type NodeTile, type ProfileTile, sectionOf } from "./tiles.js";
 
 /** Cells along each side of a tile (about 300 m at zoom 12 in Japan) */
 export const GRID = 32;
 const E7 = 1e-7;
 
 export interface ArcIndex {
-  /** Arcs of cell c are items first[c] .. first[c + 1] - 1: tail v[i] and arc p[i] of the out section */
+  /**
+   * Arcs of cell c are items first[c] .. first[c + 1] - 1: node v[i] of the tile and arc p[i] of
+   * the out section, or of the in section when the tile was read without the out arcs (see sectionOf)
+   */
   first: Uint32Array;
   v: Uint32Array;
   p: Uint32Array;
@@ -43,7 +46,7 @@ async function build(network: Network, tile: number, g: ProfileTile): Promise<Ar
     }),
   );
   const own = nodes.get(tile);
-  const s = g.out;
+  const s = g.out ?? sectionOf(g, "in");
   /** Calls each (cell, v, p) of the startable arcs */
   const each = (visit: (c: number, v: number, p: number) => void) => {
     if (!own) return;

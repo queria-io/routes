@@ -3,7 +3,7 @@ import type { MultiPolygon } from "./contour.js";
 import { type Direction, headKey, localOf, type Reached, search, tileOf } from "./search.js";
 import { type LngLat, snap, type Start } from "./snap.js";
 import type { Network } from "./source.js";
-import type { NodeTile } from "./tiles.js";
+import { type NodeTile, sectionOf } from "./tiles.js";
 
 export type { LngLat };
 
@@ -39,7 +39,7 @@ async function roads(network: Network, r: Reached, start: Start): Promise<(visit
   for (const tile of reachedTiles) {
     const g = r.graphs.get(tile)!;
     const m = r.minutes.get(tile)!;
-    const s = g[r.direction];
+    const s = sectionOf(g, r.direction);
     for (let v = 0; v < g.n; v++) {
       if (!(m[v] <= r.limit)) continue;
       for (let p = s.first[v]; p < s.first[v + 1]; p++) heads.add(tileOf(headKey(g, tile, s, p)));
@@ -51,7 +51,7 @@ async function roads(network: Network, r: Reached, start: Start): Promise<(visit
     for (const tile of reachedTiles) {
       const g = r.graphs.get(tile)!;
       const m = r.minutes.get(tile)!;
-      const s = g[r.direction];
+      const s = sectionOf(g, r.direction);
       const n = coords.get(tile);
       if (!n) continue;
       for (let v = 0; v < g.n; v++) {

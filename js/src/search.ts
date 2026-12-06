@@ -1,6 +1,6 @@
 import { MinHeap } from "./heap.js";
 import type { Network } from "./source.js";
-import type { ProfileTile, Section } from "./tiles.js";
+import { type ProfileTile, type Section, sectionOf } from "./tiles.js";
 
 /** A node as one number: tile ID × 2^24 + local number */
 export const nodeKey = (tile: number, local: number) => tile * 2 ** 24 + local;
@@ -11,8 +11,8 @@ export const localOf = (key: number) => key % 2 ** 24;
 export type Direction = "out" | "in";
 
 export interface Reached {
-  /** Minutes to (or from) each node of a tile, Infinity when not reached */
-  minutes: Map<number, Float64Array>;
+  /** Minutes to (or from) each node of a tile, Infinity when not reached. Single precision, to halve the memory */
+  minutes: Map<number, Float32Array>;
   graphs: Map<number, ProfileTile>;
   direction: Direction;
   limit: number;
@@ -47,7 +47,7 @@ export async function search(
   { maxNodes = Infinity, onSettle, parents: keepParents = false }: SearchOptions = {},
 ): Promise<Reached> {
   const graphs = new Map<number, ProfileTile>();
-  const minutes = new Map<number, Float64Array>();
+  const minutes = new Map<number, Float32Array>();
   /** Best minutes of nodes whose tile is not read yet */
   const pending = new Map<number, number>();
   const parents = keepParents ? new Map<number, Float64Array>() : undefined;
@@ -74,7 +74,7 @@ export async function search(
     if (!g) return undefined;
     if (!graphs.has(tile)) {
       graphs.set(tile, g);
-      const m = new Float64Array(g.n).fill(Infinity);
+      const m = new Float32Array(g.n).fill(Infinity);
       const from = parents && new Float64Array(g.n).fill(NaN);
       minutes.set(tile, m);
       if (from) parents?.set(tile, from);
@@ -90,7 +90,12 @@ export async function search(
     return g;
   };
 
-  for (const [key, t] of origins) if (t <= limit && t < best(key)) improve(key, t);
+  // Minutes are kept in single precision, and so are the minutes in the heap, so that a node popped
+  // with its stored minutes is not taken for a stale entry
+  for (const [key, t0] of origins) {
+    const t = Math.fround(t0);
+    if (t <= limit && t < best(key)) improve(key, t);
+  }
   let settled = 0;
   for (let top = heap.pop(); top; top = heap.pop()) {
     const [t, key] = top;
@@ -98,10 +103,10 @@ export async function search(
     const g = graphs.get(tile) ?? (await open(tile));
     if (!g || t > best(key)) continue;
     if (++settled >= maxNodes || onSettle?.(key, t)) break;
-    const s = g[direction];
+    const s = sectionOf(g, direction);
     const v = localOf(key);
     for (let p = s.first[v]; p < s.first[v + 1]; p++) {
-      const next = t + s.time[p] / 600;
+      const next = Math.fround(t + s.time[p] / 600);
       if (next > limit) continue;
       const k = headKey(g, tile, s, p);
       if (next < best(k)) improve(k, next, key);

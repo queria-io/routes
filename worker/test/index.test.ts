@@ -154,7 +154,7 @@ describe("GET /v1/isochrone", () => {
   });
 
   it("refuses more minutes than the mode allows", async () => {
-    const res = await get(`lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=31&mode=car`);
+    const res = await get(`lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=46&mode=car`);
 
     expect(res.status).toBe(400);
     expect((await json(res)).error.code).toBe("invalid_request");
@@ -325,13 +325,13 @@ describe("POST /v1/matrix", () => {
   it("refuses too many points, too many minutes and a GET", async () => {
     const many = Array.from({ length: 11 }, () => east(0));
 
-    // 車は少ない側の地点数 × max_minutes が 300 まで。11 地点なら 27 分までは受ける
+    // 車は少ない側の地点数 × max_minutes が 300 まで。11 地点なら 27 分までは受ける (既定は上限の 45 分)
     expect((await post({ sources: many, targets: many, mode: "car" })).status).toBe(400);
     expect(
       (await post({ sources: many, targets: many, mode: "car", max_minutes: 27 })).status,
     ).toBe(200);
     expect(
-      (await post({ sources: [east(0)], targets: [east(0)], mode: "car", max_minutes: 31 })).status,
+      (await post({ sources: [east(0)], targets: [east(0)], mode: "car", max_minutes: 46 })).status,
     ).toBe(400);
     expect((await post({ sources: [], targets: [east(0)] })).status).toBe(400);
     expect((await app.request("/v1/matrix", {}, env)).status).toBe(405);
