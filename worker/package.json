@@ -1,5 +1,5 @@
 {
-  "name": "routing-api",
+  "name": "routes-api",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -14,7 +14,7 @@
   "dependencies": {
     "@hono/zod-openapi": "^1.6.3",
     "@queria-io/fdl-js": "^0.22.0",
-    "@queria-io/routing": "link:../js",
+    "@queria-io/routes": "link:../js",
     "hono": "^4.13.14",
     "pmtiles": "^4.5.0",
     "zod": "^4.6.7"

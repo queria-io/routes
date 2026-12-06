@@ -29,7 +29,7 @@ ARCHIVES = ("nodes", "walk", "walk_flat", "car")
 ELEVATION = "https://data.queria.io/datasets/queria/elevation"
 
 logging.basicConfig(level=logging.INFO, format="%(message)s", force=True)
-logger = logging.getLogger("routing")
+logger = logging.getLogger("routes")
 
 
 def fetch() -> Path:

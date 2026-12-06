@@ -1,18 +1,18 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "queria-routing",
+  "name": "queria-routes",
   "main": "src/worker.ts",
-  // ../js のソースを直接読む (npm の @queria-io/routing は dist を指す)
-  "alias": { "@queria-io/routing": "../js/src/index.ts" },
+  // ../js のソースを直接読む (npm の @queria-io/routes は dist を指す)
+  "alias": { "@queria-io/routes": "../js/src/index.ts" },
   "compatibility_date": "2025-12-01",
   "account_id": "57c6a116efc637fc3f21d0affea15508",
-  // routing.queria.io で出す。workers.dev は計測用に残す
+  // routes.queria.io で出す。workers.dev は計測用に残す
   "workers_dev": true,
-  "routes": [{ "pattern": "routing.queria.io", "custom_domain": true }],
+  "routes": [{ "pattern": "routes.queria.io", "custom_domain": true }],
   "preview_urls": true,
   "vars": {
-    // 経路タイルのデータセット。data.queria.io/datasets/queria/routing/ の refs/heads/main が指すバージョンを読む (src/source.ts)
-    "DATASET": "queria/routing",
+    // 経路タイルのデータセット。data.queria.io/datasets/queria/routes/ の refs/heads/main が指すバージョンを読む (src/source.ts)
+    "DATASET": "queria/routes",
     // stats=census の 250m メッシュの人口。profile.mesh_250m を読む (src/stats.ts)
     "STATS_DATASET": "queria/area_profile",
   },

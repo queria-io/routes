@@ -1,7 +1,7 @@
-name: "routing"
+name: "routes"
 version: "1.0.0"
 
-profile: "routing"
+profile: "routes"
 
 model-paths: ["models"]
 macro-paths: ["shared/macros"]
@@ -11,8 +11,8 @@ clean-targets:
   - "dbt_packages"
 
 models:
-  routing:
-    +database: routing
+  routes:
+    +database: routes
     main:
       raw:
         +materialized: ephemeral

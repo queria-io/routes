@@ -208,7 +208,7 @@ wheels = [
 ]
 
 [[package]]
-name = "dataset-routing"
+name = "dataset-routes"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

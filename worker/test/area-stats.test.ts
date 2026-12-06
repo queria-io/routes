@@ -13,7 +13,7 @@ const { network } = memoryNetwork(
   lon.map(() => ORIGIN.lat),
   twoWay(lon.slice(1).map((_, i) => [i, i + 1, 75])),
 );
-const load: Load = async () => ({ version: "routing-20261202-abcdef12", network: () => network });
+const load: Load = async () => ({ version: "routes-20261202-abcdef12", network: () => network });
 /** どの 250m メッシュにも 100 人・40 世帯が住む。読んだメッシュの数を数える */
 let read = 0;
 const loadStats: LoadStats = async () => ({
@@ -29,7 +29,7 @@ const loadStats: LoadStats = async () => ({
   points: async () => [],
 });
 const app = makeApp(load, loadStats);
-const env = { DATASET: "queria/routing", STATS_DATASET: "queria/area_profile" };
+const env = { DATASET: "queria/routes", STATS_DATASET: "queria/area_profile" };
 
 type Body = {
   geometry: { type: string; coordinates: [number, number][][][] };

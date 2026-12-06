@@ -1,6 +1,6 @@
 // stats を数える範囲。円 (中心と半径) と、利用者が渡す GeoJSON の多角形を、到達圏と同じ MultiPolygon
 // (外周は反時計回り、穴は時計回り) にする
-import { meshCell, type MultiPolygon } from "@queria-io/routing";
+import { meshCell, type MultiPolygon } from "@queria-io/routes";
 
 type Ring = [number, number][];
 
