@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { memoryNetwork, twoWay } from "../../js/test/fixture";
-import { type Load, type LoadStats, makeApp } from "../src/index";
+import { internalFetch, type Load, type LoadStats, makeApp } from "../src/index";
 
 /** 東西に 100m おきの 40 個の節点を結ぶ道。徒歩で 1 区間 75 秒 (分速 80m) */
 const ORIGIN = { lng: 139.4385, lat: 35.7108 };
@@ -230,5 +230,46 @@ describe("GET /v1/threshold", () => {
       env,
     );
     expect(res.status).toBe(400);
+  });
+});
+
+describe("service binding の口", () => {
+  const refuse = {
+    check: async () => ({
+      ok: false as const,
+      status: 401 as const,
+      code: "invalid_key" as const,
+      message: "無効なキー",
+    }),
+  };
+  const internal = internalFetch(app);
+
+  it("/v1/stats はキーを照合せずに答える", async () => {
+    const res = await internal(
+      new Request(
+        `https://routes.internal/v1/stats?lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&radius_m=500`,
+      ),
+      { ...env, KEYS: refuse },
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it("ほかの道は 404", async () => {
+    const res = await internal(
+      new Request(
+        `https://routes.internal/v1/isochrone?lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=5`,
+      ),
+      { ...env, KEYS: refuse },
+    );
+    expect(res.status).toBe(404);
+  });
+
+  it("公開の口は同じキーを断る", async () => {
+    const res = await app.request(
+      `/v1/stats?lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&radius_m=500`,
+      {},
+      { ...env, KEYS: refuse },
+    );
+    expect(res.status).toBe(401);
   });
 });

@@ -1008,4 +1008,18 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   return app;
 };
 
+/** service binding で呼ばれたときに受ける道。プロファイル API の /v1/stats だけ */
+const INTERNAL_PATHS = ["/v1/stats"];
+
+/**
+ * Queria の Worker が service binding で呼ぶ口の処理。呼んだ側がキーを照合して数えているので、ここでは
+ * キーを照合しない。照合を外すのは INTERNAL_PATHS の道だけで、ほかの道は 404
+ */
+export const internalFetch =
+  (app: OpenAPIHono<{ Bindings: Env }>) =>
+  (request: Request, env: Env, ctx?: ExecutionContext): Response | Promise<Response> =>
+    INTERNAL_PATHS.includes(new URL(request.url).pathname)
+      ? app.fetch(request, { ...env, KEYS: undefined }, ctx)
+      : Response.json({ error: { code: "not_found", message: "見つかりません" } }, { status: 404 });
+
 export default makeApp(fromQueria, statsFromQueria);
