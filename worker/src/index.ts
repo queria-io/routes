@@ -72,7 +72,7 @@ export const AREA_LIMITS = { radiusM: 10_000, meshes: 20_000, vertices: 20_000 }
  * (到達圏の計算の時間とメモリは分数の 2 乗ほど)。徒歩は 60 分でも 20 地点、車は 30 分で 5 地点・15 分で 20 地点まで。
  * 車 30 分の到達圏 1 個は東京都心で 1.9 秒 (README.md の「API」の表) なので、計算は 10 秒ほどに収まる
  */
-export const POINTS_LIMITS = { points: 20, walk: 20, car: 2 } as const;
+export const POINTS_LIMITS = { points: 20, walk: 20, car: 1 } as const;
 /** 限界値商圏で半径を広げる刻み (m) */
 const RADIUS_STEP = 50;
 
@@ -82,7 +82,7 @@ const RADIUS_STEP = 50;
  */
 export const MODES = {
   walk: { maxMinutes: 60, spacing: 30, mb: 20 },
-  car: { maxMinutes: 45, spacing: 50, mb: 75 },
+  car: { maxMinutes: 60, spacing: 50, mb: 70 },
 } as const;
 
 /**
@@ -100,6 +100,12 @@ export const MATRIX_LIMITS = {
  * それだけで 60MB ほど持つので、足して isolate の 128MB に収まる量にする
  */
 const MATRIX_TILE_BYTES = 24e6;
+
+/**
+ * 到達圏で、経路タイルの置き場が持つ量 (節点と移動手段のアーカイブそれぞれ)。探索は読んだタイルを自分で持ち、
+ * 輪郭を引くときは 1 枚ずつ読み直すので、置き場には近くの数枚だけ持たせて、読み終えたタイルを手放す
+ */
+const ISOCHRONE_TILE_BYTES = 8e6;
 
 /** 経路の地点数 (出発地・経由地・目的地) の上限。区間ごとに 1 回探索するので、車の上限の分数の区間を並べても 20 秒ほどに収まる数にする */
 export const ROUTE_POINTS = 10;
@@ -469,12 +475,15 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       throw new Unavailable("経路タイルを読めません", { cause: e });
     });
     const compute = () =>
-      isochrone(loaded.network(profileOf(mode, slope), { direction }), {
-        center: { lng, lat },
-        minutes: tileMinutes,
-        spacing,
-        direction,
-      });
+      isochrone(
+        loaded.network(profileOf(mode, slope), { direction, maxBytes: ISOCHRONE_TILE_BYTES }),
+        {
+          center: { lng, lat },
+          minutes: tileMinutes,
+          spacing,
+          direction,
+        },
+      );
     const geometry = await budget(memoryOf(mode, tileMinutes), compute, waitUntilOf(c));
     const found = stats.length
       ? await statsIn(
@@ -1061,12 +1070,18 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
             memoryOf(mode, tileMinutes),
             async () =>
               use(
-                await isochrone(loaded.network(profileOf(mode, slope), { direction }), {
-                  center,
-                  minutes: tileMinutes,
-                  spacing: MODES[mode].spacing,
-                  direction,
-                }),
+                await isochrone(
+                  loaded.network(profileOf(mode, slope), {
+                    direction,
+                    maxBytes: ISOCHRONE_TILE_BYTES,
+                  }),
+                  {
+                    center,
+                    minutes: tileMinutes,
+                    spacing: MODES[mode].spacing,
+                    direction,
+                  },
+                ),
               ),
             waitUntilOf(c),
           ),
@@ -1291,7 +1306,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         memoryOf(travel, searchMinutes),
         async () => {
           const drawAt = await isochroneLevels(
-            loaded.network(profileOf(travel, slope), { direction }),
+            loaded.network(profileOf(travel, slope), { direction, maxBytes: ISOCHRONE_TILE_BYTES }),
             {
               center: { lng, lat },
               minutes: searchMinutes,

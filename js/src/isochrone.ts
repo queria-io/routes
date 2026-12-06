@@ -25,35 +25,30 @@ export const OFF_ROAD_SPEED = 80;
 /** A piece of road a → b with the minutes at a and the minutes it takes to b */
 type Visit = (ax: number, ay: number, bx: number, by: number, t: number, w: number) => void;
 
-/** Calls `visit` for each piece of the reached roads, in degrees, cut where the limit runs out */
-async function roads(network: Network, r: Reached, start: Start): Promise<(visit: Visit) => void> {
-  const reachedTiles = [...r.minutes].filter(([, m]) => m.some((t) => t <= r.limit)).map(([t]) => t);
-  const coords = new Map<number, NodeTile>();
-  const need = async (tile: number) => {
-    if (coords.has(tile)) return;
-    const n = await network.nodes(tile);
-    if (n) coords.set(tile, n);
-  };
-  await Promise.all(reachedTiles.map(need));
-  const heads = new Set<number>();
-  for (const tile of reachedTiles) {
-    const g = r.graphs.get(tile)!;
-    const m = r.minutes.get(tile)!;
-    const s = sectionOf(g, r.direction);
-    for (let v = 0; v < g.n; v++) {
-      if (!(m[v] <= r.limit)) continue;
-      for (let p = s.first[v]; p < s.first[v + 1]; p++) heads.add(tileOf(headKey(g, tile, s, p)));
-    }
-  }
-  await Promise.all([...heads].map(need));
-  return (visit) => {
+/**
+ * Calls `visit` for each piece of the reached roads, in degrees, cut where the limit runs out. Goes
+ * through the reached tiles one at a time, asking the network for each again, so that a network
+ * holding few tiles (NetworkOptions.maxBytes) holds only the tiles of one place at once
+ */
+function roads(network: Network, r: Reached, start: Start): (visit: Visit) => Promise<void> {
+  // In tile ID order, which follows a Hilbert curve, so that neighbors come one after another
+  const reachedTiles = [...r.minutes]
+    .filter(([, m]) => m.some((t) => t <= r.limit))
+    .map(([t]) => t)
+    .sort((a, b) => a - b);
+  return async (visit) => {
     for (const [lng, lat, t] of start.ends) visit(...start.point, lng, lat, 0, t);
     for (const tile of reachedTiles) {
-      const g = r.graphs.get(tile)!;
-      const m = r.minutes.get(tile)!;
+      const g = await network.profile(tile);
+      const n = await network.nodes(tile);
+      const m = r.minutes.get(tile);
+      if (!g || !n || !m) continue;
+      const coords = new Map<number, NodeTile>([[tile, n]]);
+      for (const t of new Set(g.extTile)) {
+        const nb = await network.nodes(t);
+        if (nb) coords.set(t, nb);
+      }
       const s = sectionOf(g, r.direction);
-      const n = coords.get(tile);
-      if (!n) continue;
       for (let v = 0; v < g.n; v++) {
         const t = m[v];
         if (!(t <= r.limit)) continue;
@@ -72,14 +67,14 @@ async function roads(network: Network, r: Reached, start: Start): Promise<(visit
  * Lays the minutes of the reached roads on a grid: each point of the grid takes the least minutes
  * of a road point near it plus the walk from there, up to about `offRoad` meters from the road
  */
-function timeGrid(forEach: (visit: Visit) => void, limit: number, center: LngLat, spacing: number, offRoad: number): Grid {
+async function timeGrid(forEach: (visit: Visit) => Promise<void>, limit: number, center: LngLat, spacing: number, offRoad: number): Promise<Grid> {
   const kx = 111_320 * Math.cos((center.lat * Math.PI) / 180);
   const ky = 110_574;
   /** The part of the road a → b reached within the limit */
   const reach = (t: number, wMin: number) => (wMin > 0 ? Math.min(1, (limit - t) / wMin) : 1);
   // The grid spans the reached parts only, not the far ends of the roads cut by the limit
   let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
-  forEach((ax, ay, bx, by, t, wMin) => {
+  await forEach((ax, ay, bx, by, t, wMin) => {
     const ratio = reach(t, wMin);
     const [ex, ey] = [ax + (bx - ax) * ratio, ay + (by - ay) * ratio];
     minX = Math.min(minX, ax, ex);
@@ -96,7 +91,7 @@ function timeGrid(forEach: (visit: Visit) => void, limit: number, center: LngLat
   const h = Math.ceil((maxY - y0) / dy + margin / spacing) + 1;
   let values = new Float32Array(w * h).fill(Infinity);
   // Each road point gives its minutes, plus the walk, to the nearest grid point
-  forEach((ax, ay, bx, by, t, wMin) => {
+  await forEach((ax, ay, bx, by, t, wMin) => {
     // Only the part of the road reached within the limit
     const ratio = reach(t, wMin);
     const length = Math.hypot((bx - ax) * kx, (by - ay) * ky) * ratio;
@@ -146,7 +141,9 @@ export async function isochroneLevels(network: Network, options: IsochroneOption
   const start = await snap(network, center, direction);
   if (!start) return () => ({ type: "MultiPolygon", coordinates: [] });
   const reached = await search(network, start.origins, minutes, direction);
-  const grid = timeGrid(await roads(network, reached, start), minutes, center, spacing, offRoad);
+  // The roads are read again tile by tile: let the search's tiles go
+  reached.graphs.clear();
+  const grid = await timeGrid(roads(network, reached, start), minutes, center, spacing, offRoad);
   // Grid points out of reach of any road count as a step beyond the limit, so the outline falls
   // between them and the last points reached
   return (limit) => contour(grid, Math.min(limit, minutes), Math.min(limit, minutes) + offRoad / OFF_ROAD_SPEED);

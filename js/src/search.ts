@@ -52,6 +52,8 @@ export async function search(
   const pending = new Map<number, number>();
   const parents = keepParents ? new Map<number, Float64Array>() : undefined;
   const pendingParents = new Map<number, number>();
+  /** Tiles asked for ahead, once each: a network holding few tiles would otherwise read them again and again */
+  const asked = new Set<number>();
   const heap = new MinHeap();
   const best = (key: number) => minutes.get(tileOf(key))?.[localOf(key)] ?? pending.get(key) ?? Infinity;
   const improve = (key: number, t: number, from = NaN) => {
@@ -65,7 +67,10 @@ export async function search(
       if (parents) pendingParents.set(key, from);
       // Start reading the tile now, so that it is there when the node is settled. A failed read
       // is reported when the node is settled and the tile is read again
-      network.profile(tileOf(key)).catch(() => undefined);
+      if (!asked.has(tileOf(key))) {
+        asked.add(tileOf(key));
+        network.profile(tileOf(key)).catch(() => asked.delete(tileOf(key)));
+      }
     }
     heap.push(t, key);
   };
