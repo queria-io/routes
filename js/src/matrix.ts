@@ -28,7 +28,7 @@ const snapped = (s: Start | undefined): SnappedPoint | undefined =>
   s && { lng: s.point[0], lat: s.point[1], distance: s.distance };
 
 /** Minutes along the road when both points are on the same road and the source is before the target */
-function sameRoad(from: Start, to: Start): number {
+export function sameRoad(from: Start, to: Start): number {
   let best = Infinity;
   for (const a of from.arcs)
     for (const b of to.arcs)

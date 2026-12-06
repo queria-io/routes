@@ -16,6 +16,8 @@ export interface Reached {
   graphs: Map<number, ProfileTile>;
   direction: Direction;
   limit: number;
+  /** With `parents`: the node each node was reached from (as a node key), NaN for an origin */
+  parents?: Map<number, Float64Array>;
 }
 
 /** Target of arc p of a section, as a node key */
@@ -29,6 +31,8 @@ export interface SearchOptions {
   maxNodes?: number;
   /** Called with each node when its minutes are final, in increasing minutes. Returning true stops the search */
   onSettle?: (key: number, minutes: number) => boolean;
+  /** Keep the node each node was reached from, to trace a route back (see Reached.parents) */
+  parents?: boolean;
 }
 
 /**
@@ -40,19 +44,25 @@ export async function search(
   origins: ReadonlyMap<number, number>,
   limit: number,
   direction: Direction,
-  { maxNodes = Infinity, onSettle }: SearchOptions = {},
+  { maxNodes = Infinity, onSettle, parents: keepParents = false }: SearchOptions = {},
 ): Promise<Reached> {
   const graphs = new Map<number, ProfileTile>();
   const minutes = new Map<number, Float64Array>();
   /** Best minutes of nodes whose tile is not read yet */
   const pending = new Map<number, number>();
+  const parents = keepParents ? new Map<number, Float64Array>() : undefined;
+  const pendingParents = new Map<number, number>();
   const heap = new MinHeap();
   const best = (key: number) => minutes.get(tileOf(key))?.[localOf(key)] ?? pending.get(key) ?? Infinity;
-  const improve = (key: number, t: number) => {
+  const improve = (key: number, t: number, from = NaN) => {
     const m = minutes.get(tileOf(key));
-    if (m) m[localOf(key)] = t;
-    else {
+    if (m) {
+      m[localOf(key)] = t;
+      const p = parents?.get(tileOf(key));
+      if (p) p[localOf(key)] = from;
+    } else {
       pending.set(key, t);
+      if (parents) pendingParents.set(key, from);
       // Start reading the tile now, so that it is there when the node is settled. A failed read
       // is reported when the node is settled and the tile is read again
       network.profile(tileOf(key)).catch(() => undefined);
@@ -64,11 +74,16 @@ export async function search(
     if (!g) return undefined;
     if (!graphs.has(tile)) {
       graphs.set(tile, g);
-      minutes.set(tile, new Float64Array(g.n).fill(Infinity));
+      const m = new Float64Array(g.n).fill(Infinity);
+      const from = parents && new Float64Array(g.n).fill(NaN);
+      minutes.set(tile, m);
+      if (from) parents?.set(tile, from);
       for (const [key, t] of pending) {
         if (tileOf(key) === tile) {
-          minutes.get(tile)![localOf(key)] = t;
+          m[localOf(key)] = t;
+          if (from) from[localOf(key)] = pendingParents.get(key) ?? NaN;
           pending.delete(key);
+          pendingParents.delete(key);
         }
       }
     }
@@ -89,10 +104,10 @@ export async function search(
       const next = t + s.time[p] / 600;
       if (next > limit) continue;
       const k = headKey(g, tile, s, p);
-      if (next < best(k)) improve(k, next);
+      if (next < best(k)) improve(k, next, key);
     }
   }
-  return { minutes, graphs, direction, limit };
+  return { minutes, graphs, direction, limit, ...(parents && { parents }) };
 }
 
 /** Number of reached nodes */
