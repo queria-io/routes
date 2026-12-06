@@ -217,7 +217,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   };
   app.use("/v1/*", async (c, next) => {
     if (!ACCEPTED[c.req.path]?.includes(c.req.method)) return next();
-    const checked = await checkKey(c.env.KEYS, "routing", c.req.raw);
+    const checked = await checkKey(c.env.KEYS, "routes", c.req.raw);
     if (!checked.ok) return fail(c, checked.code, checked.message);
     return next();
   });
