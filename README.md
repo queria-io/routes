@@ -6,7 +6,7 @@
 - `docs/accuracy.md`: 到達圏の形と所要時間を Valhalla と、`stats=census` の人口を町丁目の按分と比較した結果
 - `build/`: OpenStreetMap の抽出（`.osm.pbf`）から経路タイルを作る Python のスクリプト
 - `js/`: 経路タイルを読んで到達圏を計算する TypeScript のライブラリ（npm `@queria-io/routing`）
-- `worker/`: 到達圏・所要時間・範囲の中の統計の API（`routing.queria.io/v1/isochrone`・`/v1/matrix`・`/v1/stats`・`/v1/threshold`）。Cloudflare Workers で `js/` のライブラリを呼ぶ
+- `worker/`: 到達圏・所要時間・範囲の中の統計の API（`routes.queria.io/v1/isochrone`・`/v1/matrix`・`/v1/stats`・`/v1/threshold`）。Cloudflare Workers で `js/` のライブラリを呼ぶ
 - 直下: 日本の経路タイルを Queria のデータセット `routing` として公開するビルド（`main.py`・`models/`・`tabledoc.yml`）。毎月 `.github/workflows/sync.yml` が OpenStreetMap の日本の抽出から作り直す
 
 ## 使い方
@@ -63,10 +63,10 @@ const { minutes } = await matrix(network, {
 
 ## API
 
-`worker/` は同じ計算を HTTP で返します。API キーは [queria.io](https://queria.io/settings/developer-keys) で発行します。
+`worker/` は同じ計算を `routes.queria.io` の HTTP API で返します。`routing.queria.io` でも同じ API を受けます。API キーは [queria.io](https://queria.io/settings/developer-keys) で発行します。
 
 ```bash
-curl "https://routing.queria.io/v1/isochrone?lng=139.3943&lat=35.6795&minutes=10&mode=walk&key=qa_..."
+curl "https://routes.queria.io/v1/isochrone?lng=139.3943&lat=35.6795&minutes=10&mode=walk&key=qa_..."
 ```
 
 応答は GeoJSON の Feature で、`geometry` が到達圏の MultiPolygon、`properties` が条件、`source` が経路タイルのバージョンと出典です。仕様は `/docs` と `/openapi.json` にあります。経路タイルは Queria の `routing` データセットの `main.tiles` が指すアセットを読みます。
@@ -81,9 +81,9 @@ curl "https://routing.queria.io/v1/isochrone?lng=139.3943&lat=35.6795&minutes=10
 
 ```bash
 # 中心から半径 1km の円
-curl "https://routing.queria.io/v1/stats?lng=139.3952&lat=35.6713&radius_m=1000&stats=census,facilities&key=qa_..."
+curl "https://routes.queria.io/v1/stats?lng=139.3952&lat=35.6713&radius_m=1000&stats=census,facilities&key=qa_..."
 # GeoJSON の Polygon か MultiPolygon（Feature に包んでもよい）
-curl -X POST "https://routing.queria.io/v1/stats?key=qa_..." -H "Content-Type: application/json" \
+curl -X POST "https://routes.queria.io/v1/stats?key=qa_..." -H "Content-Type: application/json" \
   -d '{"area":{"type":"Polygon","coordinates":[[[139.38,35.66],[139.40,35.66],[139.40,35.68],[139.38,35.68],[139.38,35.66]]]},"stats":["census","meshes"]}'
 ```
 
@@ -92,7 +92,7 @@ curl -X POST "https://routing.queria.io/v1/stats?key=qa_..." -H "Content-Type: a
 人口などが目標の値に届く範囲（限界値商圏）は `/v1/threshold` で返します。`target` は `census` の値の名前（既定 `population`）、`value` が目標の値で、`mode` が `walk`・`car` なら到達圏の分数（1 分刻み）、`circle` なら円の半径（50m 刻み）のうち、値が `value` 以上になる最小のものを返します。
 
 ```bash
-curl "https://routing.queria.io/v1/threshold?lng=139.3952&lat=35.6713&target=population&value=30000&mode=walk&key=qa_..."
+curl "https://routes.queria.io/v1/threshold?lng=139.3952&lat=35.6713&target=population&value=30000&mode=walk&key=qa_..."
 ```
 
 応答の `properties` に `minutes` か `radius_m`、上限（徒歩 60 分・車 30 分・半径 10km）までに届いたか（`reached`）、その範囲の `stats` を返します。範囲は広げても値が減らないので、1・2・4・8… と倍にして届く段を見つけ、その間を二分探索します。到達圏は上限の 1/4 の分数まで 1 回探索して輪郭だけ引き直し（`isochroneLevels`）、届かなければ上限まで探索し直します。そのため同じ分数の `/v1/isochrone` と輪郭が格子の間隔ほどずれることがあります。日野駅付近（139.3952, 35.6713）では、人口 3 万人に届く円は半径 1,050m、人口 1 万人に届く徒歩は 10 分でした。
@@ -100,7 +100,7 @@ curl "https://routing.queria.io/v1/threshold?lng=139.3952&lat=35.6713&target=pop
 所要時間は `POST /v1/matrix` に出発地と目的地を JSON で渡します。
 
 ```bash
-curl -X POST "https://routing.queria.io/v1/matrix?key=qa_..." -H "Content-Type: application/json" \
+curl -X POST "https://routes.queria.io/v1/matrix?key=qa_..." -H "Content-Type: application/json" \
   -d '{"sources":[{"lng":139.3943,"lat":35.6795}],"targets":[{"lng":139.4007,"lat":35.6716}],"mode":"walk"}'
 ```
 
