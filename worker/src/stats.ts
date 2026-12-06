@@ -4,6 +4,7 @@
 // 点が到達圏に入るかで数える
 import {
   cacheApiFooterCache,
+  type Condition,
   type DataFile,
   type HttpOptions,
   httpStore,
@@ -144,16 +145,49 @@ const byCodeOf = (rows: MeshRow[]) => new Map(rows.map((r) => [r.mesh_code, r]))
 export const censusOf = (shares: MeshShare[], rows: MeshRow[]): Sums =>
   sumOf(shares, byCodeOf(rows), CENSUS_COLUMNS, (c) => c.replace(/^census_/, ""));
 
-/** 点が多角形の中にあるか (偶奇の規則。MultiPolygon の多角形は重ならないので、穴も含めて全部の環で数える) */
-export const insideArea = (area: MultiPolygon, [px, py]: readonly [number, number]): boolean =>
-  area.coordinates.flat().reduce(
-    (odd, ring) =>
-      ring.reduce((o, [x, y], i) => {
-        const [nx, ny] = ring[(i + 1) % ring.length];
-        return y > py !== ny > py && px < ((nx - x) * (py - y)) / (ny - y) + x ? !o : o;
-      }, odd),
-    false,
+/** insideOf が辺を振り分ける緯度の帯の高さ (度)。250m メッシュの南北の幅 (7.5 秒) */
+const BAND = 7.5 / 3600;
+/**
+ * これより多くの帯にまたがる辺は帯に振り分けず、どの点でも見る。利用者が渡す南北に長い辺の多い多角形で、
+ * 振り分けの数が「辺の数 × 帯の数」まで膨らまないようにする
+ */
+const MAX_EDGE_BANDS = 64;
+
+type Edge = [number, number, number, number];
+
+/**
+ * 点が範囲 (穴を含む) の中にあるかを返す関数。水平の半直線と交わる辺の数の偶奇で決める。辺を緯度の帯に振り分けておき、
+ * 点と同じ帯の辺だけを見る。車 30 分の到達圏 (頂点 1.6 万) の端の施設 3 万件を、辺を全部見ると 7 秒かかった
+ */
+export const insideOf = (area: MultiPolygon) => {
+  const bandOf = (y: number) => Math.floor(y / BAND);
+  const bands = new Map<number, Edge[]>();
+  const long: Edge[] = [];
+  area.coordinates.flat().forEach((ring) =>
+    ring.forEach(([x, y], i) => {
+      const [nx, ny] = ring[(i + 1) % ring.length];
+      const edge: Edge = [x, y, nx, ny];
+      const [lo, hi] = [bandOf(Math.min(y, ny)), bandOf(Math.max(y, ny))];
+      if (hi - lo >= MAX_EDGE_BANDS) {
+        long.push(edge);
+        return;
+      }
+      for (let b = lo; b <= hi; b++) {
+        const list = bands.get(b);
+        if (list) list.push(edge);
+        else bands.set(b, [edge]);
+      }
+    }),
   );
+  const crossings = (edges: Edge[], px: number, py: number, odd: boolean) =>
+    edges.reduce(
+      (o, [x, y, nx, ny]) =>
+        y > py !== ny > py && px < ((nx - x) * (py - y)) / (ny - y) + x ? !o : o,
+      odd,
+    );
+  return ([px, py]: readonly [number, number]): boolean =>
+    crossings(long, px, py, crossings(bands.get(bandOf(py)) ?? [], px, py, false));
+};
 
 /** 到達圏の端 (一部だけ重なる) のメッシュ。施設はこのメッシュの点だけを読む */
 export const edgeMeshes = (shares: MeshShare[]): string[] =>
@@ -177,8 +211,9 @@ export const facilitiesOf = (
     (c) => c,
   );
   const edge = new Set(edgeMeshes(shares));
+  const inside = insideOf(area);
   const counted = points
-    .filter((p) => edge.has(p.mesh_code) && insideArea(area, [p.longitude, p.latitude]))
+    .filter((p) => edge.has(p.mesh_code) && inside([p.longitude, p.latitude]))
     .flatMap((p) => ["facility_count", ...(p.category ? [`${p.category}_count`] : [])]);
   const count = (c: string) => inner[c] + counted.filter((k) => k === c).length;
   const meshes = shares.filter((s) => byCode.get(s.code)?.facility_count != null).length;
@@ -232,12 +267,21 @@ export const meshValuesOf = (shares: MeshShare[], rows: MeshRow[]): MeshValue[] 
 /** 1 次メッシュ (上 4 桁) ごとに分けて書いたファイルの、その 1 次メッシュ。分けていなければ undefined */
 const mesh1Of = (file: DataFile) => /mesh1_code=(\d{4})/.exec(file.key)?.[1];
 
+/**
+ * 読む行グループの絞り方。メッシュの表は到達圏が重なるメッシュをほぼ全部読むので、最小から最大までの範囲 (span) で読む。
+ * 施設の点は端のメッシュだけを読み、端は輪になってコードの順に散らばるので、コードのどれかを含む行グループ (each) だけを読む
+ */
+type Pick = "span" | "each";
+const conditionOf = (pick: Pick, sorted: string[]): Condition =>
+  pick === "each" ? { in: sorted } : { gte: sorted[0], lte: sorted.at(-1)! };
+
 /** 1 次メッシュごとに分けて mesh_code の順に並べた表から、メッシュコードの行を読む */
 const readRows = async <T extends { mesh_code: string }>(
   store: Store,
   files: DataFile[],
   codes: string[],
   columns: string[],
+  pick: Pick,
 ): Promise<T[]> => {
   const cache = typeof caches === "undefined" ? undefined : cacheApiFooterCache(caches.default);
   const wanted = new Set(codes);
@@ -248,7 +292,7 @@ const readRows = async <T extends { mesh_code: string }>(
     const rows = await readWhere<T>(
       await openParquet(store, file, { cache }),
       "mesh_code",
-      { gte: sorted[0], lte: sorted.at(-1)! },
+      conditionOf(pick, sorted),
       columns,
     );
     return rows.filter((r) => wanted.has(r.mesh_code));
@@ -279,15 +323,18 @@ export const fromMeshDataset = (dataset: string, options: HttpOptions = {}): Loa
       version: versionName(v, dataset.split("/").at(-1)!),
       rows: async (codes, withPercentile = false) =>
         codes.length
-          ? readRows<MeshRow>(store, meshFiles, codes, [
-              ...meshColumns,
-              ...(withPercentile ? PERCENTILE_COLUMNS : []),
-            ])
+          ? readRows<MeshRow>(
+              store,
+              meshFiles,
+              codes,
+              [...meshColumns, ...(withPercentile ? PERCENTILE_COLUMNS : [])],
+              "span",
+            )
           : [],
       points: async (codes) => {
         if (!codes.length) return [];
         if (!pointFiles) throw new Unavailable(`${FACILITY_TABLE} is missing`);
-        return readRows<FacilityPoint>(store, pointFiles, codes, pointColumns);
+        return readRows<FacilityPoint>(store, pointFiles, codes, pointColumns, "each");
       },
     };
   };
