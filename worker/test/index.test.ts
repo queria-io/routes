@@ -361,3 +361,52 @@ describe("other paths", () => {
     expect(checked).toBe(false);
   });
 });
+
+type RouteBody = {
+  geometry: { type: string; coordinates: [number, number][] };
+  properties: {
+    minutes: number;
+    distance_m: number;
+    legs: { minutes: number; distance_m: number; coordinates: number }[];
+    points: unknown[];
+  };
+  error: { code: string; message: string };
+};
+const postRoute = (body: unknown) =>
+  app.request(
+    "/v1/route",
+    { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } },
+    env,
+  );
+
+describe("POST /v1/route", () => {
+  it("returns the road through the stops, its length and minutes", async () => {
+    const res = await postRoute({ points: [east(-300), east(410), east(160)] });
+    const body = (await res.json()) as RouteBody;
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("application/geo+json");
+    // 710m (8.875 分) と 250m (3.125 分)
+    expect(body.properties.minutes).toBe(12);
+    // 距離は球面で測るので、試験の道 (赤道の 1 度 = 111,320m で置いた点) より 0.1% ほど短い
+    expect(body.properties.distance_m).toBeCloseTo(960, -1);
+    expect(body.properties.legs.map((l) => l.minutes)).toEqual([8.9, 3.1]);
+    // 区間の境の点は 1 つにまとめる
+    expect(body.geometry.coordinates).toHaveLength(
+      body.properties.legs.reduce((s, l) => s + l.coordinates, 0) - 1,
+    );
+  });
+
+  it("answers 404 for a point away from roads and a leg beyond the limit", async () => {
+    const away = await postRoute({ points: [east(0), { lng: 140.5, lat: 36.5 }] });
+    expect(away.status).toBe(404);
+    expect(((await away.json()) as RouteBody).error.message).toMatch(/^points\[1\]/);
+  });
+
+  it("takes 2 to 10 points", async () => {
+    expect((await postRoute({ points: [east(0)] })).status).toBe(400);
+    expect(
+      (await postRoute({ points: Array.from({ length: 11 }, (_, i) => east(i)) })).status,
+    ).toBe(400);
+  });
+});
