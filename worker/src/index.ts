@@ -948,7 +948,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     openapi: "3.1.0",
     security: [{ ApiKeyQuery: [] }, { ApiKeyBearer: [] }, {}],
     info: {
-      title: "Queria Routing",
+      title: "Queria Routes",
       version: API_VERSION,
       description: [
         "道路網から到達圏 (地点から徒歩・車で何分で行けるかの範囲) と地点間の所要時間を計算する API。",
@@ -978,7 +978,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Queria Routing API</title>
+  <title>Queria Routes API</title>
   </head>
   <body>
   <script id="api-reference" data-url="/openapi.json"></script>
