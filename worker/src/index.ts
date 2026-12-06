@@ -90,9 +90,6 @@ export const MODES = {
  * 「少ない側の地点数 × max_minutes」に上限を置く (budget)。多い側は地点を道に寄せる手間だけなので points で抑える。
  * 東京都心で 1 回の計算が 10 秒ほどに収まるように決めた (README.md の「負荷」)
  */
-/** 経路の地点数 (出発地・経由地・目的地) の上限。区間ごとに 1 回探索するので、車の上限の分数の区間を並べても 20 秒ほどに収まる数にする */
-export const ROUTE_POINTS = 10;
-
 export const MATRIX_LIMITS = {
   walk: { budget: 6000, points: 1000 },
   car: { budget: 300, points: 1000 },
@@ -103,6 +100,9 @@ export const MATRIX_LIMITS = {
  * それだけで 60MB ほど持つので、足して isolate の 128MB に収まる量にする
  */
 const MATRIX_TILE_BYTES = 24e6;
+
+/** 経路の地点数 (出発地・経由地・目的地) の上限。区間ごとに 1 回探索するので、車の上限の分数の区間を並べても 20 秒ほどに収まる数にする */
+export const ROUTE_POINTS = 10;
 
 /** 経路タイルの徒歩の分速 (m)。walk_speed を変えると、経路タイルの時間をこの比で伸び縮みさせる */
 const TILE_WALK_SPEED = 80;
@@ -674,7 +674,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
               distance_m: z.number(),
               coordinates: z.number().int().openapi({
                 description:
-                  "geometry.coordinates のうちこの区間の点の数 (区間の境の点は両方に数える)",
+                  "この区間の点の数。区間の境の点は両方に数え、geometry.coordinates では 1 つにまとめる (経由地を出る道と着く道が違うときは 2 点)",
               }),
             }),
           )
@@ -692,7 +692,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     description: [
       "出発地から経由地を順に通って目的地まで、最も早く着く道のりの線・長さ・所要時間を返す。",
       "地点は到達圏と同じく最も近い道に寄せ、その道の途中から数える。速さも到達圏・所要時間と同じ。",
-      `区間ごとの所要時間は到達圏の上限 (徒歩 ${MODES.walk.maxMinutes} 分、車 ${MODES.car.maxMinutes} 分) まで。上限までに着かない区間と、近くに道が無い地点は 404 で返す。`,
+      `区間ごとの所要時間は到達圏の上限 (徒歩 ${MODES.walk.maxMinutes} 分、車 ${MODES.car.maxMinutes} 分。徒歩は分速 ${TILE_WALK_SPEED}m のときの値で、分速を変えると上限も変わる) まで。上限までに着かない区間と、近くに道が無い地点は 404 で返す。`,
       "回数の上限は 1 回の呼び出しで 1 回と数える。",
     ].join(""),
     request: {
@@ -735,14 +735,17 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     const missing = r.legs.findIndex((leg) => !leg);
     if (missing >= 0)
       return notFound(
-        `points[${missing}] から points[${missing + 1}] まで、${round(MODES[mode].maxMinutes / scale, 1)} 分までに着く道がありません`,
+        `points[${missing}] から points[${missing + 1}] まで、${Math.floor((MODES[mode].maxMinutes / scale) * 10) / 10} 分までに着く道がありません`,
       );
-    const coordinates = legs.flatMap((leg, i) =>
-      (i === 0 ? leg.coordinates : leg.coordinates.slice(1)).map(([x, y]): [number, number] => [
-        round(x, 6),
-        round(y, 6),
-      ]),
-    );
+    // 区間の境の点は 1 つにまとめる。経由地を出るときと着くときで寄せた道が違えば、2 点とも残す
+    const coordinates = legs.flatMap((leg, i) => {
+      const [x0, y0] = leg.coordinates[0];
+      const prev = i > 0 ? legs[i - 1].coordinates.at(-1)! : undefined;
+      const joined = prev && prev[0] === x0 && prev[1] === y0;
+      return (joined ? leg.coordinates.slice(1) : leg.coordinates).map(
+        ([x, y]): [number, number] => [round(x, 6), round(y, 6)],
+      );
+    });
     const sum = (f: (leg: (typeof legs)[number]) => number) =>
       legs.reduce((s, leg) => s + f(leg), 0);
     return c.json(
@@ -1350,6 +1353,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         "道路網から到達圏 (地点から徒歩・車で何分で行けるかの範囲) と地点間の所要時間を計算する API。",
         "- `GET /v1/isochrone`: 到達圏を GeoJSON で返す",
         "- `POST /v1/matrix`: 出発地から目的地への所要時間をまとめて返す",
+        "- `POST /v1/route`: 経由地を順に通る道のりの線・長さ・所要時間を返す",
         "- `GET /v1/stats`・`POST /v1/stats`: 円や渡した多角形の中の人口・世帯・施設を返す",
         "- `GET /v1/threshold`: 人口などが目標に届く到達圏の分数か円の半径を返す (限界値商圏)",
         "計算は npm の `@queria-io/routes` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
@@ -1397,6 +1401,10 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     return fail(c, "method_not_allowed", "GET で呼んでください");
   });
   app.all("/v1/matrix", (c) => {
+    c.header("Allow", "POST");
+    return fail(c, "method_not_allowed", "POST で呼んでください");
+  });
+  app.all("/v1/route", (c) => {
     c.header("Allow", "POST");
     return fail(c, "method_not_allowed", "POST で呼んでください");
   });
