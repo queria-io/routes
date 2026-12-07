@@ -5,17 +5,18 @@
 import { serve } from "@hono/node-server";
 import type { HttpOptions } from "@queria-io/fdl-js";
 
-import { type Env, makeApp, type Runtime } from "./index";
+import { type Env, LONG_MINUTES, makeApp, type Runtime } from "./index";
 import { fromDataset, type RangeCache } from "./source";
 import { fromMeshDataset } from "./stats";
 
 /** 車 3 時間まで。standard-2 (6GiB) で、車 3 時間の経路 1 本が 1GB ほど */
 export const LONG: Runtime = {
-  minutes: 180,
+  minutes: LONG_MINUTES,
   budgetMb: 3000,
   isochroneTileBytes: 64e6,
   matrixTileBytes: 256e6,
   matrixScale: 6,
+  readAhead: true,
 };
 
 /** 読んだ範囲をメモリに置く量。アセットは中身の sha256 を名前にしていて変わらないので、古いものから捨てるだけ */

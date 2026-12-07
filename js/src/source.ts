@@ -80,6 +80,12 @@ export interface NetworkOptions {
    * that is not symmetric. Searches can then go only this way; snapping works either way
    */
   direction?: "out" | "in";
+  /**
+   * Read ahead: when a profile tile is asked for, also start reading the profile tiles it links to
+   * and the node tiles of all of them, so that a search finds its next tiles read. Faster where each
+   * read takes long; reads about one ring of tiles more than the search reaches
+   */
+  readAhead?: boolean;
 }
 
 /** Header and directories are kept only once read, so a failed read is tried again */
@@ -99,6 +105,24 @@ const fromArchive = <T>(archive: PMTiles, parse: (b: ArrayBuffer) => T, { size, 
   return async (tile: number): Promise<T | undefined> => (await read(tile))?.[0];
 };
 
+/** A failed read ahead is left to the read that needs the tile, which reads it again */
+const ignore = () => {};
+
+/** Profile tiles that, once read, start reading their neighbors and the node tiles (see NetworkOptions.readAhead) */
+export const readingAhead =
+  (profile: Network["profile"], nodes: Network["nodes"]): Network["profile"] =>
+  (tile) => {
+    nodes(tile).catch(ignore);
+    const p = profile(tile);
+    p.then((g) => {
+      for (const t of new Set(g?.extTile)) {
+        profile(t).catch(ignore);
+        nodes(t).catch(ignore);
+      }
+    }, ignore);
+    return p;
+  };
+
 /**
  * The networks of every profile of PMTiles archives, sharing the node tiles. `source` turns an
  * archive name (`nodes`, `walk`...) into a URL or a pmtiles Source. Each profile is opened once
@@ -113,7 +137,7 @@ export function pmtilesNetworks(
     const known = profiles.get(profile);
     const read = known ?? fromArchive(archive(source(profile)), (b) => parseProfileTile(b, options.direction), options);
     if (!known) profiles.set(profile, read);
-    return { nodes, profile: read };
+    return { nodes, profile: options.readAhead ? readingAhead(read, nodes) : read };
   };
 }
 

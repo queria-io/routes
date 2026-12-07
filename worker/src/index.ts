@@ -62,7 +62,7 @@ export type Env = {
   LONG?: DurableObjectNamespace;
 };
 
-const API_VERSION = "0.5.0";
+const API_VERSION = "0.5.1";
 const RATE_LIMIT =
   "無料のキーは 1 分に 300 回・1 日 5 万回、Pro のキーは 1 分に 3,000 回、キーなしは IP アドレスごとに 1 分に 10 回・1 日 100 回まで";
 const ATTRIBUTION = ["© OpenStreetMap contributors", "出典: 国土地理院 (標高タイル)"];
@@ -113,6 +113,9 @@ export const MATRIX_LIMITS = {
   car: { budget: 300, points: 1000 },
 } as const;
 
+/** 有料プランの長い計算 (Containers、src/server.ts の LONG) の分数の上限。応答の説明に書く */
+export const LONG_MINUTES = 180;
+
 /** 計算する場所ごとの上限。Workers の isolate (WORKER) と、長い計算を受ける Containers (LONG、src/server.ts) */
 export type Runtime = {
   /** 到達圏・経路・所要時間の分数の上限 (経路タイルの上の分)。無ければ移動手段ごとの MODES */
@@ -126,6 +129,11 @@ export type Runtime = {
   isochroneTileBytes: number;
   /** 所要時間・経路で、次の探索のために持っておく経路タイルの量 (節点と移動手段のアーカイブそれぞれ) */
   matrixTileBytes: number;
+  /**
+   * 経路タイルを探索が着く前に読み始める (NetworkOptions.readAhead)。1 回の読みが遅い Containers の中で、
+   * 読みを待つ時間を減らす。読むタイルが 1 周り増えるので、メモリの狭い isolate では使わない
+   */
+  readAhead?: boolean;
   /** 所要時間の「少ない側の地点数 × max_minutes」の上限 (MATRIX_LIMITS の budget) に掛ける数 */
   matrixScale: number;
   /**
@@ -445,7 +453,7 @@ export const makeApp = (
     summary: "到達圏",
     description: [
       "地点から道のりで何分で行けるか (来られるか) の範囲を返す。地点は最も近い道に寄せ、その道の途中から数える。",
-      `分数の上限は徒歩が ${MODES.walk.maxMinutes} 分、車が ${MODES.car.maxMinutes} 分。`,
+      `分数の上限は徒歩が ${MODES.walk.maxMinutes} 分、車が ${MODES.car.maxMinutes} 分 (有料プランのキーは ${LONG_MINUTES} 分)。`,
       "速さは徒歩が平らな道で分速 80m (walk_speed で変えられる。坂の上りと急な下りは Tobler のハイキング関数で遅くし、slope=false で坂を入れない)、車は道路の種類ごとの控えめな走行速度。信号待ち・混雑の時間帯は見ない。",
       `徒歩の分数の上限は分速 80m のときの値で、分速を変えると上限も変わる (分速 ${TILE_WALK_SPEED}m で ${MODES.walk.maxMinutes} 分、${TILE_WALK_SPEED * MODES.walk.maxMinutes}m 分まで)。`,
     ].join(""),
@@ -576,6 +584,7 @@ export const makeApp = (
         loaded.network(profileOf(mode, slope), {
           direction,
           maxBytes: runtime.isochroneTileBytes,
+          readAhead: runtime.readAhead,
         }),
         {
           center: { lng, lat },
@@ -641,7 +650,7 @@ export const makeApp = (
         .positive()
         .optional()
         .openapi({
-          description: `これより遠い組は null にする。小さくすると速く返る。既定と上限は徒歩 ${MODES.walk.pathMinutes} 分、車 ${MODES.car.pathMinutes} 分`,
+          description: `これより遠い組は null にする。小さくすると速く返る。既定は徒歩 ${MODES.walk.pathMinutes} 分、車 ${MODES.car.pathMinutes} 分。有料プランのキーは ${LONG_MINUTES} 分まで`,
         }),
       slope: z.boolean().default(true).openapi({ description: "徒歩だけ。false なら坂を入れない" }),
       walk_speed: z
@@ -743,6 +752,7 @@ export const makeApp = (
         matrix(
           loaded.network(profileOf(mode, slope), {
             maxBytes: runtime.matrixTileBytes,
+            readAhead: runtime.readAhead,
             direction: sources.length <= targets.length ? "out" : "in",
           }),
           {
@@ -838,7 +848,7 @@ export const makeApp = (
     description: [
       "出発地から経由地を順に通って目的地まで、最も早く着く道のりの線・長さ・所要時間を返す。",
       "地点は到達圏と同じく最も近い道に寄せ、その道の途中から数える。速さも到達圏・所要時間と同じ。",
-      `区間ごとの所要時間の上限は徒歩 ${MODES.walk.pathMinutes} 分、車 ${MODES.car.pathMinutes} 分 (徒歩は分速 ${TILE_WALK_SPEED}m のときの値で、分速を変えると上限も変わる) まで。上限までに着かない区間と、近くに道が無い地点は 404 で返す。`,
+      `区間ごとの所要時間の上限は徒歩 ${MODES.walk.pathMinutes} 分、車 ${MODES.car.pathMinutes} 分 (徒歩は分速 ${TILE_WALK_SPEED}m のときの値で、分速を変えると上限も変わる。有料プランのキーは ${LONG_MINUTES} 分) まで。上限までに着かない区間と、近くに道が無い地点は 404 で返す。`,
       "回数の上限は 1 回の呼び出しで 1 回と数える。",
     ].join(""),
     request: {
@@ -875,6 +885,7 @@ export const makeApp = (
         route(
           loaded.network(profileOf(mode, slope), {
             maxBytes: runtime.matrixTileBytes,
+            readAhead: runtime.readAhead,
             direction: "out",
           }),
           {
@@ -1220,6 +1231,7 @@ export const makeApp = (
                   loaded.network(profileOf(mode, slope), {
                     direction,
                     maxBytes: runtime.isochroneTileBytes,
+                    readAhead: runtime.readAhead,
                   }),
                   {
                     center,
@@ -1455,6 +1467,7 @@ export const makeApp = (
             loaded.network(profileOf(travel, slope), {
               direction,
               maxBytes: runtime.isochroneTileBytes,
+              readAhead: runtime.readAhead,
             }),
             {
               center: { lng, lat },
@@ -1534,6 +1547,7 @@ export const makeApp = (
         "- `GET /v1/stats`・`POST /v1/stats`: 円や渡した多角形の中の人口・世帯・施設を返す",
         "- `GET /v1/threshold`: 人口などが目標に届く到達圏の分数か円の半径を返す (限界値商圏)",
         "計算は npm の `@queria-io/routes` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
+        `分数の上限は、到達圏が徒歩・車とも ${MODES.car.maxMinutes} 分、経路と所要時間が徒歩 ${MODES.walk.pathMinutes} 分・車 ${MODES.car.pathMinutes} 分。有料プランのキーなら、これを超える呼び出しも ${LONG_MINUTES} 分まで同じ呼び方で受け、Cloudflare Containers で計算して返す (止まっているコンテナを起こすときは 1 分ほど余計にかかる)。無料のキーでは 403 (\`plan_required\`) を返す。`,
         "API キーを `key` のクエリか `Authorization: Bearer` で渡す。キーは [queria.io](https://queria.io/settings/developer-keys) でログインして発行する。ブラウザから呼ぶときは、呼び出し元の Origin をキーに登録する。",
         `呼び出しの回数の上限は、${RATE_LIMIT}。結果を公開するときは \`source.attribution\` の出典も表示する。`,
         "`info.version` はセマンティックバージョニングで付ける。1.0.0 より前は互換性を約束しない。",

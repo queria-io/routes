@@ -47,7 +47,9 @@ export class LongRoutes extends DurableObject<Env> {
 
   private async start(): Promise<void> {
     const container = this.ctx.container!;
-    if (!container.running) {
+    const startedAt = Date.now();
+    const cold = !container.running;
+    if (cold) {
       await container.interceptOutboundHttp(DATA_HOST, this.ctx.exports.DataGateway);
       container.start({
         image: container.images.base,
@@ -69,7 +71,11 @@ export class LongRoutes extends DurableObject<Env> {
         .fetch("http://container/health", { signal: AbortSignal.timeout(1000) })
         .then((r) => r.ok)
         .catch(() => false);
-      if (ok) return;
+      if (ok) {
+        // 起こすのにかかった時間を Workers Logs に残す (止まっていたときの待ちを測るため)
+        if (cold) console.log(`container listening after ${Date.now() - startedAt}ms`);
+        return;
+      }
       await scheduler.wait(200);
     }
     throw new Error(`container did not listen on ${PORT}`);
