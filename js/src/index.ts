@@ -1,7 +1,7 @@
 export { contour, type Grid, type MultiPolygon, polygonCells } from "./contour.js";
 export { isochrone, isochroneLevels, type IsochroneOptions, type LngLat, OFF_ROAD_SPEED } from "./isochrone.js";
 export { type Cell, type CellSize, meshCell, meshCode, type MeshShare, meshShares, type MeshSize } from "./mesh.js";
-export { type Matrix, matrix, type MatrixOptions, type SnappedPoint } from "./matrix.js";
+export { type Matrix, matrix, type MatrixOptions, meters, type SnappedPoint } from "./matrix.js";
 export { type Leg, type Route, route, type RouteOptions } from "./route.js";
 export { type Direction, type Reached, search, type SearchOptions } from "./search.js";
 export { snap, type Start } from "./snap.js";

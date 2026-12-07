@@ -179,6 +179,24 @@ curl -X POST "https://routes.queria.io/v1/route?key=qa_..." -H "Content-Type: ap
 
 測り方: 関東の OpenStreetMap（openstreetmap.fr の抽出）から経路タイルを作り、`js/bench/matrix.ts` で新宿駅の周りに地点を置いて流しました。
 
+### 長い計算
+
+Workers の上限（到達圏は車 60 分、経路・所要時間は車 45 分、徒歩はどれも 60 分）を超える呼び出しは、有料プランの API キーなら Cloudflare Containers で計算して返します。呼び出し方も応答の形も同じで、どちらで計算するかを指定する必要はありません。無料のキーでは 403（`plan_required`）を返します。
+
+- 到達圏は、`minutes` が上限を超えるときに Containers で計算します
+- 経路と所要時間は、直線距離を経路タイルで最も速い速さ（車 70km/h、徒歩は分速 96m）で割った分数が上限を超える組があれば、最初から Containers で計算します。Workers で計算して上限までに着かない区間や組があったときも、Containers で計算し直します。所要時間で `max_minutes` を渡したときは、その分数までの答えを返します
+- Containers の上限は徒歩・車とも 180 分です。中では同じ API（[`worker/src/server.ts`](worker/src/server.ts)）を Node.js で動かし、経路タイルは Worker を通して data.queria.io から読みます
+
+新宿駅を出発地にして測った結果は次のとおりです。到達圏は `HOLD_MB=8 js/bench/memory.ts`、経路は `pnpm container` に 2 回送った 2 回目です（経路タイルの取得を除く）。
+
+| 条件 | 計算時間 | 計算中に持つメモリ | 応答の大きさ |
+|---|---|---|---|
+| 車 120 分の到達圏 | 31.5 秒 | 69MB | 9.3MB |
+| 車 180 分の到達圏 | 53.9 秒 | 94MB | 16.0MB |
+| 車の経路、新宿から静岡（160 分、173km） | 5.6 秒 | 390MB（プロセス全体） | |
+
+手元で同じ API を Containers の上限で動かすときは、`cd worker && pnpm container` を使います（`http://localhost:8080`、API キーの照合なし）。
+
 ## 計算方法
 
 1. 中心から最も近い道に中心を寄せ、その道の途中から所要時間を数えます。30 個の節点まで行けない孤立した道は使わず、次に近い道を使います。1km 以内に道が無い地点は寄せません

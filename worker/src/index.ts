@@ -9,6 +9,7 @@ import {
   isochroneLevels,
   matrix,
   meshShares,
+  meters,
   route,
   type MultiPolygon,
 } from "@queria-io/routes";
@@ -33,6 +34,17 @@ import {
 } from "./stats";
 import { cachedRows, firstReaching } from "./threshold";
 
+/** リクエストの中で持つ値。tier は API キーの照合の結果 (src/keys.ts) */
+type Variables = { tier: "trial" | "free" | "pro" };
+type AppContext = Context<{ Bindings: Env; Variables: Variables }>;
+
+/** Containers に回した応答。道の型付きの応答とは別の形なので、投げて onError でそのまま返す */
+class Forwarded extends Error {
+  constructor(readonly response: Response) {
+    super("forwarded");
+  }
+}
+
 export type Env = {
   /** 経路タイルのデータセット (handle/name)。data.queria.io/datasets/<DATASET>/ から読む */
   DATASET: string;
@@ -44,6 +56,8 @@ export type Env = {
   DATA_GATEWAY?: Fetcher;
   /** API キーの照合と回数の上限 (src/keys.ts)。無ければ照合しない (セルフホスト・テスト・手元) */
   KEYS?: KeyService;
+  /** 長い計算を受ける Containers (src/container.ts)。本番だけ */
+  LONG?: DurableObjectNamespace;
 };
 
 const API_VERSION = "0.5.0";
@@ -97,17 +111,46 @@ export const MATRIX_LIMITS = {
   car: { budget: 300, points: 1000 },
 } as const;
 
-/**
- * 所要時間で、次の探索のために持っておく経路タイルの量 (節点と移動手段のアーカイブそれぞれ)。車 30 分の探索は
- * それだけで 60MB ほど持つので、足して isolate の 128MB に収まる量にする
- */
-const MATRIX_TILE_BYTES = 24e6;
+/** 計算する場所ごとの上限。Workers の isolate (WORKER) と、長い計算を受ける Containers (LONG、src/server.ts) */
+export type Runtime = {
+  /** 到達圏・経路・所要時間の分数の上限 (経路タイルの上の分)。無ければ移動手段ごとの MODES */
+  minutes?: number;
+  /** 同時に流す計算のメモリの枠 (MB) */
+  budgetMb: number;
+  /**
+   * 到達圏で、経路タイルの置き場が持つ量 (節点と移動手段のアーカイブそれぞれ)。探索は読んだタイルを自分で持ち、
+   * 輪郭を引くときは 1 枚ずつ読み直すので、置き場には近くの数枚だけ持たせて、読み終えたタイルを手放す
+   */
+  isochroneTileBytes: number;
+  /** 所要時間・経路で、次の探索のために持っておく経路タイルの量 (節点と移動手段のアーカイブそれぞれ) */
+  matrixTileBytes: number;
+  /** 所要時間の「少ない側の地点数 × max_minutes」の上限 (MATRIX_LIMITS の budget) に掛ける数 */
+  matrixScale: number;
+  /**
+   * Workers の上限を超える呼び出しを Containers に回す (src/main.ts)。有料プランのキーだけ回し、ほかは 403 で断る。
+   * 無ければ (セルフホスト・テスト・Containers の中) 上限を超える呼び出しは 400
+   */
+  forward?: (env: Env, request: Request) => Promise<Response>;
+};
 
 /**
- * 到達圏で、経路タイルの置き場が持つ量 (節点と移動手段のアーカイブそれぞれ)。探索は読んだタイルを自分で持ち、
- * 輪郭を引くときは 1 枚ずつ読み直すので、置き場には近くの数枚だけ持たせて、読み終えたタイルを手放す
+ * isolate のメモリは 128MB で、計算にはそのうち 96MB を使う。車 30 分の所要時間の探索はそれだけで 60MB ほど
+ * 持つので、所要時間で持っておく経路タイルは足して 128MB に収まる量にする
  */
-const ISOCHRONE_TILE_BYTES = 8e6;
+export const WORKER: Runtime = {
+  budgetMb: 96,
+  isochroneTileBytes: 8e6,
+  matrixTileBytes: 24e6,
+  matrixScale: 1,
+};
+
+/** 移動手段ごとの、経路タイルの上で最も速い分速 (m)。直線距離をこれで割った分数より早くは着かない */
+const FASTEST = {
+  // 経路タイルの車の速さは高速道路の 70km/h が最も速い (build/routing_build/build.py の CAR_KMH)
+  car: 70_000 / 60,
+  // 坂の下り (Tobler の式で勾配 -5%) で平らな道の 1.2 倍ほど
+  walk: 80 * 1.2,
+} as const;
 
 /** 経路の地点数 (出発地・経由地・目的地) の上限。区間ごとに 1 回探索するので、車の上限の分数の区間を並べても 20 秒ほどに収まる数にする */
 export const ROUTE_POINTS = 10;
@@ -126,11 +169,9 @@ const scaleOf = (mode: keyof typeof MODES, walkSpeed: number) =>
   mode === "walk" ? walkSpeed / TILE_WALK_SPEED : 1;
 
 /**
- * isolate のメモリ (128MB) のうち計算に使う枠。読む範囲の面積は分数の 2 乗に比例するので、計算のメモリも
- * 上限の分数での値に (分数 / 上限)² を掛けて見積もる。枠に入らない計算は、前の計算が終わるまで待つ
+ * 計算のメモリの見積もり。読む範囲の面積は分数の 2 乗に比例するので、上限の分数での値に (分数 / 上限)² を掛ける。
+ * 枠 (Runtime の budgetMb) に入らない計算は、前の計算が終わるまで待つ
  */
-const BUDGET_MB = 96;
-const budget = memoryBudget(BUDGET_MB);
 export const memoryOf = (mode: keyof typeof MODES, minutes: number): number =>
   Math.max(1, MODES[mode].mb * (minutes / MODES[mode].maxMinutes) ** 2);
 
@@ -142,10 +183,12 @@ type ErrorCode =
   | "not_found"
   | "method_not_allowed"
   | "rate_limited"
+  | "plan_required"
   | "internal";
 
 const STATUS: Record<ErrorCode, 400 | 401 | 403 | 404 | 405 | 429 | 502> = {
   invalid_request: 400,
+  plan_required: 403,
   invalid_key: 401,
   key_suspended: 403,
   origin_not_allowed: 403,
@@ -167,7 +210,7 @@ export type Load = (env: Env, waitUntil?: (p: Promise<unknown>) => void) => Prom
 export type LoadStats = (env: Env, waitUntil?: (p: Promise<unknown>) => void) => Promise<MeshTable>;
 
 const openedStats = new Map<string, ReturnType<typeof fromMeshDataset>>();
-const statsFromQueria: LoadStats = (env, waitUntil) => {
+export const statsFromQueria: LoadStats = (env, waitUntil) => {
   const { STATS_DATASET } = env;
   const open =
     openedStats.get(STATS_DATASET) ??
@@ -178,7 +221,7 @@ const statsFromQueria: LoadStats = (env, waitUntil) => {
 
 /** データセットごとに開いたものを isolate の中で使い回す */
 const opened = new Map<string, ReturnType<typeof fromDataset>>();
-const fromQueria: Load = (env, waitUntil) => {
+export const fromQueria: Load = (env, waitUntil) => {
   const { DATASET } = env;
   const open =
     opened.get(DATASET) ??
@@ -190,7 +233,53 @@ const fromQueria: Load = (env, waitUntil) => {
   return open(waitUntil);
 };
 
-export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
+/** 2 点の間を移動手段で行くのに、経路タイルの上で少なくとも何分かかるか */
+const atLeast = (mode: keyof typeof MODES, a: LngLat, b: LngLat) =>
+  meters([a.lng, a.lat], [b.lng, b.lat]) / FASTEST[mode];
+
+type LngLat = { lng: number; lat: number };
+
+export const makeApp = (
+  load: Load,
+  loadStats: LoadStats = statsFromQueria,
+  runtime: Runtime = WORKER,
+) => {
+  const budget = memoryBudget(runtime.budgetMb);
+  const BUDGET_MB = runtime.budgetMb;
+  /** 到達圏の分数の上限 (経路タイルの上の分) */
+  const isochroneMax = (mode: keyof typeof MODES) => runtime.minutes ?? MODES[mode].maxMinutes;
+  /** 経路・所要時間の分数の上限 (経路タイルの上の分) */
+  const pathMax = (mode: keyof typeof MODES) => runtime.minutes ?? MODES[mode].pathMinutes;
+  /**
+   * Workers の上限を超える呼び出しを、有料プランのキーなら Containers に回す (応答は Forwarded で投げる)。
+   * 回さないときは何もしない。body は検査した本文 (POST)。本文は検査で読み終えているので、作り直して渡す
+   */
+  const longer = async (c: AppContext, body?: unknown) => {
+    if (!runtime.forward || c.get("tier") !== "pro") return;
+    const headers = new Headers(c.req.raw.headers);
+    headers.delete("content-length");
+    const request =
+      body === undefined
+        ? c.req.raw
+        : new Request(c.req.url, { method: "POST", headers, body: JSON.stringify(body) });
+    throw new Forwarded(await runtime.forward(c.env, request));
+  };
+  /** 上限を超えて回せないとき。本番 (forward あり) は有料プランで受けると伝える */
+  const tooLong = (c: Context, message: string) =>
+    runtime.forward
+      ? c.json(
+          {
+            error: {
+              code: "plan_required" as const,
+              message: `${message}。これより長い計算は有料プランのキーで受けます`,
+            },
+          },
+          403,
+          { "Cache-Control": "no-store" },
+        )
+      : c.json({ error: { code: "invalid_request" as const, message } }, 400, {
+          "Cache-Control": "no-store",
+        });
   const waitUntilOf = (c: Context) => {
     try {
       const ctx = c.executionCtx;
@@ -199,7 +288,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       return undefined;
     }
   };
-  const app = new OpenAPIHono<{ Bindings: Env }>({
+  const app = new OpenAPIHono<{ Bindings: Env; Variables: Variables }>({
     defaultHook: (result, c) => {
       if (result.success) return undefined;
       const issue = result.error.issues[0];
@@ -208,6 +297,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   });
 
   app.onError((err, c) => {
+    if (err instanceof Forwarded) return err.response;
     // 本文を JSON として読めないとき、検査の前に hono が 400 の HTTPException を投げる
     if (err instanceof HTTPException && err.status === 400)
       return fail(c, "invalid_request", "リクエストの本文を JSON として読めません");
@@ -232,6 +322,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     if (!ACCEPTED[c.req.path]?.includes(c.req.method)) return next();
     const checked = await checkKey(c.env.KEYS, "routes", c.req.raw);
     if (!checked.ok) return fail(c, checked.code, checked.message);
+    c.set("tier", checked.tier);
     return next();
   });
 
@@ -464,21 +555,26 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
 
   app.openapi(isochroneRoute, async (c) => {
     const { lng, lat, minutes, mode, direction, stats, slope, walk_speed } = c.req.valid("query");
-    const { maxMinutes, spacing } = MODES[mode];
+    const { spacing } = MODES[mode];
+    const maxMinutes = isochroneMax(mode);
     // 経路タイルの上での分数。上限もこれで見る
     const tileMinutes = minutes * scaleOf(mode, walk_speed);
     if (tileMinutes > maxMinutes) {
-      const message = `minutes: ${mode} は ${Math.floor((maxMinutes / scaleOf(mode, walk_speed)) * 10) / 10} 分までです`;
-      return c.json({ error: { code: "invalid_request", message } }, 400, {
-        "Cache-Control": "no-store",
-      });
+      await longer(c);
+      return tooLong(
+        c,
+        `minutes: ${mode} は ${Math.floor((maxMinutes / scaleOf(mode, walk_speed)) * 10) / 10} 分までです`,
+      );
     }
     const loaded = await load(c.env, waitUntilOf(c)).catch((e: unknown) => {
       throw new Unavailable("経路タイルを読めません", { cause: e });
     });
     const compute = () =>
       isochrone(
-        loaded.network(profileOf(mode, slope), { direction, maxBytes: ISOCHRONE_TILE_BYTES }),
+        loaded.network(profileOf(mode, slope), {
+          direction,
+          maxBytes: runtime.isochroneTileBytes,
+        }),
         {
           center: { lng, lat },
           minutes: tileMinutes,
@@ -600,14 +696,27 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   });
 
   app.openapi(matrixRoute, async (c) => {
-    const { sources, targets, mode, max_minutes, slope, walk_speed } = c.req.valid("json");
+    const body = c.req.valid("json");
+    const { sources, targets, mode, max_minutes, slope, walk_speed } = body;
     const scale = scaleOf(mode, walk_speed);
-    const maxMinutes = Math.floor((MODES[mode].pathMinutes / scale) * 10) / 10;
-    const limit = MATRIX_LIMITS[mode];
+    const tileMax = pathMax(mode);
+    const maxMinutes = Math.floor((tileMax / scale) * 10) / 10;
+    const limit = {
+      ...MATRIX_LIMITS[mode],
+      budget: MATRIX_LIMITS[mode].budget * runtime.matrixScale,
+    };
     const bad = (message: string) =>
       c.json({ error: { code: "invalid_request", message } }, 400, { "Cache-Control": "no-store" });
-    if (max_minutes !== undefined && max_minutes > maxMinutes)
-      return bad(`max_minutes: ${mode} は ${maxMinutes} 分までです`);
+    if (max_minutes !== undefined && max_minutes > maxMinutes) {
+      await longer(c, body);
+      return tooLong(c, `max_minutes: ${mode} は ${maxMinutes} 分までです`);
+    }
+    // 分数を渡されず、上限までに着かないことが直線距離から確かな組があれば、最初から Containers で計算する
+    if (
+      max_minutes === undefined &&
+      sources.some((a) => targets.some((b) => atLeast(mode, a, b) > tileMax))
+    )
+      await longer(c, body);
     const max = max_minutes ?? maxMinutes;
     const fewer = Math.min(sources.length, targets.length);
     if (fewer * max * scale > limit.budget)
@@ -626,7 +735,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         // 探索は少ない側の地点から 1 方向だけなので、その向きの辺だけを読む (matrix と同じ決め方)
         matrix(
           loaded.network(profileOf(mode, slope), {
-            maxBytes: MATRIX_TILE_BYTES,
+            maxBytes: runtime.matrixTileBytes,
             direction: sources.length <= targets.length ? "out" : "in",
           }),
           {
@@ -637,6 +746,11 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         ),
       waitUntilOf(c),
     );
+    // 分数を渡されず、道に寄せた組が上限までに着かなければ、Containers で計算し直す (直線距離では近いのに遠回りの組)
+    const unreached = m.minutes.some((row, i) =>
+      row.some((t, j) => t === null && m.sources[i] && m.targets[j]),
+    );
+    if (max_minutes === undefined && unreached) await longer(c, body);
     const snapped = (p: (typeof m.sources)[number]) =>
       p
         ? { lng: round(p.lng, 6), lat: round(p.lat, 6), snap_distance_m: Math.round(p.distance) }
@@ -735,8 +849,13 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
   });
 
   app.openapi(routeRoute, async (c) => {
-    const { points, mode, slope, walk_speed } = c.req.valid("json");
+    const body = c.req.valid("json");
+    const { points, mode, slope, walk_speed } = body;
     const scale = scaleOf(mode, walk_speed);
+    const tileMax = pathMax(mode);
+    // 上限までに着かないことが直線距離から確かな区間があれば、最初から Containers で計算する
+    if (points.slice(1).some((b, i) => atLeast(mode, points[i], b) > tileMax))
+      await longer(c, body);
     const loaded = await load(c.env, waitUntilOf(c)).catch((e: unknown) => {
       throw new Unavailable("経路タイルを読めません", { cause: e });
     });
@@ -745,10 +864,13 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
       BUDGET_MB,
       () =>
         route(
-          loaded.network(profileOf(mode, slope), { maxBytes: MATRIX_TILE_BYTES, direction: "out" }),
+          loaded.network(profileOf(mode, slope), {
+            maxBytes: runtime.matrixTileBytes,
+            direction: "out",
+          }),
           {
             points,
-            maxMinutes: MODES[mode].pathMinutes,
+            maxMinutes: tileMax,
           },
         ),
       waitUntilOf(c),
@@ -761,10 +883,12 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
     if (away >= 0) return notFound(`points[${away}]: 1km 以内に道がありません`);
     const legs = r.legs.flatMap((leg) => (leg ? [leg] : []));
     const missing = r.legs.findIndex((leg) => !leg);
-    if (missing >= 0)
+    if (missing >= 0) {
+      await longer(c, body);
       return notFound(
-        `points[${missing}] から points[${missing + 1}] まで、${Math.floor((MODES[mode].pathMinutes / scale) * 10) / 10} 分までに着く道がありません`,
+        `points[${missing}] から points[${missing + 1}] まで、${Math.floor((tileMax / scale) * 10) / 10} 分までに着く道がありません`,
       );
+    }
     // 区間の境の点は 1 つにまとめる。経由地を出るときと着くときで寄せた道が違えば、2 点とも残す
     const coordinates = legs.flatMap((leg, i) => {
       const [x0, y0] = leg.coordinates[0];
@@ -868,7 +992,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
 
   /** 範囲の中の値を Feature にして返す */
   const statsFeature = async (
-    c: Context<{ Bindings: Env }>,
+    c: AppContext,
     area: MultiPolygon,
     asked: Stat[],
     properties: { center?: { lng: number; lat: number }; radius_m?: number },
@@ -1055,7 +1179,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
 
   /** 地点ごとに同じ条件の円か到達圏を取り、値を並べる */
   const pointsStats = async (
-    c: Context<{ Bindings: Env }>,
+    c: AppContext,
     points: z.infer<typeof StatsPoint>[],
     shape: { radius_m: number } | { isochrone: z.infer<typeof IsochroneArea> },
     stats: Stat[],
@@ -1086,7 +1210,7 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
                 await isochrone(
                   loaded.network(profileOf(mode, slope), {
                     direction,
-                    maxBytes: ISOCHRONE_TILE_BYTES,
+                    maxBytes: runtime.isochroneTileBytes,
                   }),
                   {
                     center,
@@ -1319,7 +1443,10 @@ export const makeApp = (load: Load, loadStats: LoadStats = statsFromQueria) => {
         memoryOf(travel, searchMinutes),
         async () => {
           const drawAt = await isochroneLevels(
-            loaded.network(profileOf(travel, slope), { direction, maxBytes: ISOCHRONE_TILE_BYTES }),
+            loaded.network(profileOf(travel, slope), {
+              direction,
+              maxBytes: runtime.isochroneTileBytes,
+            }),
             {
               center: { lng, lat },
               minutes: searchMinutes,
