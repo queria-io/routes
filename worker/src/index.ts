@@ -20,7 +20,7 @@ import { HTTPException } from "hono/http-exception";
 import { boundingMeshes, circle, shapeError, toMultiPolygon, vertices } from "./area";
 import { memoryBudget } from "./budget";
 import { checkKey, type KeyService } from "./keys";
-import { fromDataset, httpOptionsOf, type Loaded, Unavailable } from "./source";
+import { dataOptionsOf, fromDataset, type Loaded, Unavailable } from "./source";
 import {
   CENSUS_COLUMNS,
   censusOf,
@@ -50,7 +50,9 @@ export type Env = {
   DATASET: string;
   /** stats の 250m メッシュのデータセット (handle/name)。profile.mesh_250m と profile.mesh_250m_facility を読む (src/stats.ts) */
   STATS_DATASET: string;
-  /** Queria の API トークン (任意、secret)。DATA_GATEWAY が無いとき (セルフホスト) に名乗り、data.queria.io の上限をトークンごとにする */
+  /** データを写した自分の R2 バケット (セルフホスト)。datasets/<データセット>/ の下に置く。あれば data.queria.io を読まない */
+  DATA?: R2Bucket;
+  /** Queria の API トークン (任意、secret)。DATA も DATA_GATEWAY も無いときに名乗り、data.queria.io の上限をトークンごとにする */
   QUERIA_TOKEN?: string;
   /** data.queria.io (Queria の data-gateway)。無ければふつうの fetch で読む */
   DATA_GATEWAY?: Fetcher;
@@ -212,9 +214,7 @@ export type LoadStats = (env: Env, waitUntil?: (p: Promise<unknown>) => void) =>
 const openedStats = new Map<string, ReturnType<typeof fromMeshDataset>>();
 export const statsFromQueria: LoadStats = (env, waitUntil) => {
   const { STATS_DATASET } = env;
-  const open =
-    openedStats.get(STATS_DATASET) ??
-    fromMeshDataset(STATS_DATASET, httpOptionsOf(env.DATA_GATEWAY, env.QUERIA_TOKEN));
+  const open = openedStats.get(STATS_DATASET) ?? fromMeshDataset(STATS_DATASET, dataOptionsOf(env));
   openedStats.set(STATS_DATASET, open);
   return open(waitUntil);
 };
@@ -226,7 +226,7 @@ export const fromQueria: Load = (env, waitUntil) => {
   const open =
     opened.get(DATASET) ??
     fromDataset(DATASET, {
-      ...httpOptionsOf(env.DATA_GATEWAY, env.QUERIA_TOKEN),
+      ...dataOptionsOf(env),
       cache: caches.default,
     });
   opened.set(DATASET, open);
