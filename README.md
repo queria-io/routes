@@ -222,7 +222,7 @@ OSM_PBF=japan-latest.osm.pbf scripts/build.sh
 
 ## セルフホスト
 
-自分の Cloudflare アカウントの Worker として、同じ API（`worker/`）を動かせます。経路タイルと 250m メッシュの表は自分の R2 バケットに写して読みます。写すのは更新のときだけで、API を呼ぶたびに data.queria.io を読むことはありません。Node.js と pnpm を使います。
+自分の Cloudflare アカウントの Worker として、同じ API（`worker/`）を動かせます。経路タイルと 250m メッシュの表は自分の R2 バケットに写して読みます。写すのは更新のときだけで、API を呼ぶたびに data.queria.io を読むことはありません。Node.js・pnpm・[uv](https://docs.astral.sh/uv/) を使います。
 
 ```bash
 cd js
@@ -250,7 +250,7 @@ pnpm self-host
 
 `https://routes.<アカウントのサブドメイン>.workers.dev` で API が動きます。設定は [`worker/wrangler.self-host.jsonc`](worker/wrangler.self-host.jsonc) にあります。
 
-- `pnpm mirror` は [`fdl-js mirror`](https://github.com/queria-io/fdl-js#copying-a-dataset-to-your-own-bucket) で、経路タイル（`queria/routes`）と、250m メッシュの表（`queria/area_profile`）の今のバージョンを `s3://routes-data/datasets/<データセット>/` に写します。data.queria.io への要求は 1 分に 200 回までに間引くので、トークンなしの上限（IP アドレスごとに 1 分 300 回）の中で写せます。バケット名を変えるときは `R2_BUCKET` に入れ、`wrangler.self-host.jsonc` の `bucket_name` も合わせます
+- `pnpm mirror` は [`fdl mirror`](https://fdl.queria.io/reference/cli#fdl-mirror) で、経路タイル（`queria/routes`）と、250m メッシュの表（`queria/area_profile`）の今のバージョンを `s3://routes-data/datasets/<データセット>/` に写します。data.queria.io への要求は 1 分に 200 回までに間引くので、トークンなしの上限（IP アドレスごとに 1 分 300 回）の中で写せます。バケット名を変えるときは `R2_BUCKET` に入れ、`wrangler.self-host.jsonc` の `bucket_name` も合わせます
 - Queria のデータは更新されます。追従するのは必要なときだけで構いません。追従するときは `pnpm mirror` をもう一度実行します。写してあるファイルは飛ばすので、新しいファイルだけが写ります。`pnpm mirror --prune` で、今のバージョンが使わない古いファイルをバケットから消せます
 - データの更新を引き受ける代わりに、API の呼び出しに Queria への依存も料金もありません
 - API キーの照合と回数の上限は付けていません。外に公開するときは、Cloudflare の WAF のレート制限などで上限をかけます
