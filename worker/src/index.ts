@@ -13,8 +13,12 @@ import { memoryBudget } from "./budget";
 import { checkKey, type KeyService } from "./keys";
 import { dataOptionsOf, fromDataset, type Loaded, Unavailable } from "./source";
 
-/** リクエストの中で持つ値。tier は API キーの照合の結果 (src/keys.ts) */
-type Variables = { tier: "trial" | "free" | "pro" };
+/**
+ * リクエストの中で持つ値。API キーの照合の結果 (src/keys.ts) から決める。
+ * long は Containers の長い計算を受けるか。有料プランで、ブラウザに置かないキー (Origin を登録していないキー) だけ。
+ * ブラウザに置くキーはページから誰でも取り出せるので、費用のかかる計算には使わせない
+ */
+type Variables = { long: boolean };
 type AppContext = Context<{ Bindings: Env; Variables: Variables }>;
 
 /** Containers に回した応答。道の型付きの応答とは別の形なので、投げて onError でそのまま返す */
@@ -199,7 +203,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
    * 回さないときは何もしない。body は検査した本文 (POST)。本文は検査で読み終えているので、作り直して渡す
    */
   const longer = async (c: AppContext, body?: unknown) => {
-    if (!runtime.forward || c.get("tier") !== "pro") return;
+    if (!runtime.forward || !c.get("long")) return;
     const headers = new Headers(c.req.raw.headers);
     headers.delete("content-length");
     const request =
@@ -215,7 +219,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
           {
             error: {
               code: "plan_required" as const,
-              message: `${message}。これより長い計算は有料プランのキーで受けます`,
+              message: `${message}。これより長い計算は、有料プランのサーバー用のキー (Origin を登録していないキー) で受けます`,
             },
           },
           403,
@@ -264,7 +268,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     if (!ACCEPTED[c.req.path]?.includes(c.req.method)) return next();
     const checked = await checkKey(c.env.KEYS, "routes", c.req.raw);
     if (!checked.ok) return fail(c, checked.code, checked.message);
-    c.set("tier", checked.tier);
+    c.set("long", checked.tier === "pro" && checked.browser === false);
     return next();
   });
 
@@ -354,7 +358,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
       400: error("問い合わせの誤り"),
       401: error("API キーが無効"),
       403: error(
-        "Origin が登録されていない、キーが停止している、または上限を超える計算に有料プランのキーが要る (plan_required)",
+        "Origin が登録されていない、キーが停止している、または上限を超える計算に有料プランのサーバー用のキーが要る (plan_required)",
       ),
       429: error("回数の上限を超えた"),
       502: error("経路タイルを読めない"),
@@ -490,7 +494,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
       400: error("問い合わせの誤り"),
       401: error("API キーが無効"),
       403: error(
-        "Origin が登録されていない、キーが停止している、または上限を超える計算に有料プランのキーが要る (plan_required)",
+        "Origin が登録されていない、キーが停止している、または上限を超える計算に有料プランのサーバー用のキーが要る (plan_required)",
       ),
       429: error("回数の上限を超えた"),
       502: error("経路タイルを読めない"),
@@ -648,7 +652,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
       400: error("問い合わせの誤り"),
       401: error("API キーが無効"),
       403: error(
-        "Origin が登録されていない、キーが停止している、または上限を超える計算に有料プランのキーが要る (plan_required)",
+        "Origin が登録されていない、キーが停止している、または上限を超える計算に有料プランのサーバー用のキーが要る (plan_required)",
       ),
       404: error("上限の分数までに着かない区間がある、または近くに道が無い地点がある"),
       429: error("回数の上限を超えた"),
@@ -752,7 +756,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         "- `POST /v1/matrix`: 出発地から目的地への所要時間をまとめて返す",
         "- `POST /v1/route`: 経由地を順に通る道のりの線・長さ・所要時間を返す",
         "計算は npm の `@queria-io/routes` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
-        `分数の上限は、到達圏が徒歩 ${MODES.walk.maxMinutes} 分・車 ${MODES.car.maxMinutes} 分、経路と所要時間が徒歩 ${MODES.walk.pathMinutes} 分・車 ${MODES.car.pathMinutes} 分。有料プランのキーなら、これを超える呼び出しも ${LONG_MINUTES} 分まで同じ呼び方で受け、Cloudflare Containers で計算して返す (止まっているコンテナを起こすときは 1 分ほど余計にかかる)。無料のキーでは 403 (\`plan_required\`) を返す。`,
+        `分数の上限は、到達圏が徒歩 ${MODES.walk.maxMinutes} 分・車 ${MODES.car.maxMinutes} 分、経路と所要時間が徒歩 ${MODES.walk.pathMinutes} 分・車 ${MODES.car.pathMinutes} 分。有料プランのサーバー用のキー (Origin を登録していないキー) なら、これを超える呼び出しも ${LONG_MINUTES} 分まで同じ呼び方で受け、Cloudflare Containers で計算して返す (止まっているコンテナを起こすときは 1 分ほど余計にかかる)。無料のキーと、ブラウザ用のキー (Origin を登録したキー) では 403 (\`plan_required\`) を返す。`,
         "API キーを `key` のクエリか `Authorization: Bearer` で渡す。キーは [queria.io](https://queria.io/settings/developer-keys) でログインして発行する。ブラウザから呼ぶときは、呼び出し元の Origin をキーに登録する。",
         `呼び出しの回数の上限は、${RATE_LIMIT}。結果を公開するときは \`source.attribution\` の出典も表示する。`,
         "`info.version` はセマンティックバージョニングで付ける。1.0.0 より前は互換性を約束しない。",

@@ -24,7 +24,11 @@ export class DataGateway extends WorkerEntrypoint<Env> {
     )
       return new Response("Forbidden", { status: 403 });
     url.protocol = "https:";
-    return this.env.DATA_GATEWAY.fetch(new Request(url, request));
+    // 圧縮を頼まない。コンテナの fetch が gzip として展開しようとして、Range の 206 や
+    // すでに展開された本文で失敗する (Z_DATA_ERROR) ため
+    const forwarded = new Request(url, request);
+    forwarded.headers.set("accept-encoding", "identity");
+    return this.env.DATA_GATEWAY.fetch(forwarded);
   }
 }
 

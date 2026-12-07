@@ -20,7 +20,7 @@ const east = (m: number) => ({
 });
 
 /** Containers に回した呼び出しを覚え、そのまま 200 で返す */
-const setup = (tier: "free" | "pro") => {
+const setup = (tier: "free" | "pro", browser = false) => {
   const forwarded: { url: string; body: unknown }[] = [];
   const app = makeApp(load, {
     ...WORKER,
@@ -32,7 +32,7 @@ const setup = (tier: "free" | "pro") => {
       return Response.json({ from: "container" });
     },
   });
-  const KEYS = { check: async () => ({ ok: true as const, tier }) };
+  const KEYS = { check: async () => ({ ok: true as const, tier, browser }) };
   const env = { DATASET: "queria/routes", KEYS };
   const post = (path: string, body: unknown) =>
     app.request(
@@ -60,6 +60,14 @@ describe("calls beyond the Workers limits", () => {
     expect(refused.status).toBe(403);
     expect(await refused.json()).toMatchObject({ error: { code: "plan_required" } });
     expect(free.forwarded).toEqual([]);
+  });
+
+  it("refuses a long call for a paid browser key, which anyone can copy from a page", async () => {
+    const browser = setup("pro", true);
+    const refused = await browser.get(`lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=90&mode=car`);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ error: { code: "plan_required" } });
+    expect(browser.forwarded).toEqual([]);
   });
 
   it("sends a route to Containers first when the straight line already takes longer", async () => {

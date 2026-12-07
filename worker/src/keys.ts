@@ -13,7 +13,12 @@ export type KeyCheck = {
 };
 
 export type KeyCheckResult =
-  | { ok: true; tier: "trial" | "free" | "pro" }
+  | {
+      ok: true;
+      tier: "trial" | "free" | "pro";
+      /** ブラウザに置く前提のキー (Origin を登録したキー・queria.io 自身のキー) か試用。無ければブラウザ用とみなす */
+      browser?: boolean;
+    }
   | {
       ok: false;
       status: 401 | 403 | 429;
@@ -43,7 +48,7 @@ export const checkKey = async (
   api: string,
   request: Request,
 ): Promise<KeyCheckResult> => {
-  if (!keys) return { ok: true, tier: "trial" };
+  if (!keys) return { ok: true, tier: "trial", browser: true };
   // ここで待って、照合の失敗を呼び手の catch まで同じ Promise で届ける
   const result = await keys.check({
     api,
