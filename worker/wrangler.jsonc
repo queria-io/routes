@@ -30,6 +30,8 @@
       "class_name": "LongRoutes",
       "scheduling_policy": "durable_object",
       "images": { "base": { "dockerfile": "./container/Dockerfile" } },
+      // 省くとルートの observability を引き継がず、コンテナの標準出力がログに出ない
+      "observability": { "enabled": true },
     },
   ],
   "durable_objects": { "bindings": [{ "name": "LONG", "class_name": "LongRoutes" }] },
