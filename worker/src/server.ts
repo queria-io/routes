@@ -50,25 +50,61 @@ const memoryCache = (limit: number): RangeCache => {
   };
 };
 
+/** 同時に動かす数を max までにする。空きが出たら待っている順に渡す */
+const limited = (max: number) => {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  const release = () => {
+    const next = waiting.shift();
+    if (next) next();
+    else active--;
+  };
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active < max) active++;
+    else await new Promise<void>((resolve) => waiting.push(resolve));
+    try {
+      return await task();
+    } finally {
+      release();
+    }
+  };
+};
+
+/** 一度だけ読み直す。つながらないときと 5xx のとき */
+const retryOnce = async (read: () => Promise<Response>): Promise<Response> => {
+  const first = await read().catch((err: unknown) => err);
+  if (first instanceof Response && first.status < 500) return first;
+  console.error("data read failed, retrying", first instanceof Response ? first.status : first);
+  return read();
+};
+
+/** コンテナから外への読み込みの同時の数。先読みで数十本が一度に出るのを抑える */
+const MAX_READS = 16;
+
 /**
  * Containers の中では、https の data.queria.io を http で読む (TLS はコンテナの外の data-gateway が持つ)。
+ * 同時の数を MAX_READS までにし、失敗したら一度だけ読み直す。
  * 手元やほかの場所で動かすときは https の公開の URL をそのまま読む
  */
-const viaWorker: HttpOptions =
-  process.env.DATA_OVER_HTTP !== "1"
-    ? {}
-    : {
-        fetch: (input, init) => {
-          const toHttp = (url: string) =>
-            url.replace(/^https:\/\/data\.queria\.io\//, "http://data.queria.io/");
-          return input instanceof Request
+const viaWorker = (): HttpOptions => {
+  if (process.env.DATA_OVER_HTTP !== "1") return {};
+  const slot = limited(MAX_READS);
+  const toHttp = (url: string) =>
+    url.replace(/^https:\/\/data\.queria\.io\//, "http://data.queria.io/");
+  return {
+    fetch: (input, init) =>
+      slot(() =>
+        retryOnce(() =>
+          input instanceof Request
             ? fetch(new Request(toHttp(input.url), input), init)
-            : fetch(toHttp(String(input)), init);
-        },
-      };
+            : fetch(toHttp(String(input)), init),
+        ),
+      ),
+  };
+};
 
 const env: Env = { DATASET: process.env.DATASET ?? "queria/routes" };
-const load = fromDataset(env.DATASET, { ...viaWorker, cache: memoryCache(CACHE_BYTES) });
+const load = fromDataset(env.DATASET, { ...viaWorker(), cache: memoryCache(CACHE_BYTES) });
 /**
  * Node.js には waitUntil が無いので、後ろで流すだけにする。渡さないと refs/heads/main を読み直さず、
  * コンテナが動き続けるあいだ最初に開いたバージョンを使い続ける
