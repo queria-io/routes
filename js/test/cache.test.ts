@@ -67,6 +67,6 @@ describe("readingAhead", () => {
     await new Promise((r) => setTimeout(r));
 
     expect(profiles).toEqual([1, 2, 3]);
-    expect(nodes.sort()).toEqual([1, 2, 3]);
+    expect(nodes.sort((a, b) => a - b)).toEqual([1, 2, 3]);
   });
 });

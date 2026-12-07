@@ -131,7 +131,7 @@ export type Runtime = {
   matrixTileBytes: number;
   /**
    * 経路タイルを探索が着く前に読み始める (NetworkOptions.readAhead)。1 回の読みが遅い Containers の中で、
-   * 読みを待つ時間を減らす。読むタイルが 1 周り増えるので、メモリの狭い isolate では使わない
+   * 読みを待つ時間を減らす。読むタイルが 1〜2 周り増えるので、メモリの狭い isolate では使わない
    */
   readAhead?: boolean;
   /** 所要時間の「少ない側の地点数 × max_minutes」の上限 (MATRIX_LIMITS の budget) に掛ける数 */
@@ -1547,7 +1547,7 @@ export const makeApp = (
         "- `GET /v1/stats`・`POST /v1/stats`: 円や渡した多角形の中の人口・世帯・施設を返す",
         "- `GET /v1/threshold`: 人口などが目標に届く到達圏の分数か円の半径を返す (限界値商圏)",
         "計算は npm の `@queria-io/routes` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
-        `分数の上限は、到達圏が徒歩・車とも ${MODES.car.maxMinutes} 分、経路と所要時間が徒歩 ${MODES.walk.pathMinutes} 分・車 ${MODES.car.pathMinutes} 分。有料プランのキーなら、これを超える呼び出しも ${LONG_MINUTES} 分まで同じ呼び方で受け、Cloudflare Containers で計算して返す (止まっているコンテナを起こすときは 1 分ほど余計にかかる)。無料のキーでは 403 (\`plan_required\`) を返す。`,
+        `分数の上限は、到達圏が徒歩 ${MODES.walk.maxMinutes} 分・車 ${MODES.car.maxMinutes} 分、経路と所要時間が徒歩 ${MODES.walk.pathMinutes} 分・車 ${MODES.car.pathMinutes} 分。有料プランのキーなら、これを超える呼び出しも ${LONG_MINUTES} 分まで同じ呼び方で受け、Cloudflare Containers で計算して返す (止まっているコンテナを起こすときは 1 分ほど余計にかかる)。無料のキーでは 403 (\`plan_required\`) を返す。`,
         "API キーを `key` のクエリか `Authorization: Bearer` で渡す。キーは [queria.io](https://queria.io/settings/developer-keys) でログインして発行する。ブラウザから呼ぶときは、呼び出し元の Origin をキーに登録する。",
         `呼び出しの回数の上限は、${RATE_LIMIT}。結果を公開するときは \`source.attribution\` の出典も表示する。`,
         "`info.version` はセマンティックバージョニングで付ける。1.0.0 より前は互換性を約束しない。",

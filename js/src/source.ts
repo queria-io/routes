@@ -83,7 +83,8 @@ export interface NetworkOptions {
   /**
    * Read ahead: when a profile tile is asked for, also start reading the profile tiles it links to
    * and the node tiles of all of them, so that a search finds its next tiles read. Faster where each
-   * read takes long; reads about one ring of tiles more than the search reaches
+   * read takes long. A search also asks for a tile as soon as it reaches a node of it, so this reads
+   * one or two rings of tiles more than the search reaches (about 12% more tiles for a 90-minute drive)
    */
   readAhead?: boolean;
 }
