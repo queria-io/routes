@@ -4,7 +4,7 @@
 // 計算は @queria-io/routes で、ブラウザで計算するときと同じコード。この Worker は入口として、キーの照合と
 // 経路タイルの読み先だけを持つ。応答は Queria の API で共通の形 (snake_case・source・{"error":{"code","message"}})
 import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
-import { isochrone, matrix, meters, route } from "@queria-io/routes";
+import { isochrone, matrix, route } from "@queria-io/routes";
 import type { Context } from "hono";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
@@ -12,17 +12,6 @@ import { HTTPException } from "hono/http-exception";
 import { memoryBudget } from "./budget";
 import { checkKey, type KeyService } from "./keys";
 import { dataOptionsOf, fromDataset, type Loaded, Unavailable } from "./source";
-
-/** リクエストの中で持つ値。tier は API キーの照合の結果 (src/keys.ts) */
-type Variables = { tier: "trial" | "free" | "pro" };
-type AppContext = Context<{ Bindings: Env; Variables: Variables }>;
-
-/** Containers に回した応答。道の型付きの応答とは別の形なので、投げて onError でそのまま返す */
-class Forwarded extends Error {
-  constructor(readonly response: Response) {
-    super("forwarded");
-  }
-}
 
 export type Env = {
   /** 経路タイルのデータセット (handle/name)。data.queria.io/datasets/<DATASET>/ から読む */
@@ -35,11 +24,9 @@ export type Env = {
   DATA_GATEWAY?: Fetcher;
   /** API キーの照合と回数の上限 (src/keys.ts)。無ければ照合しない (セルフホスト・テスト・手元) */
   KEYS?: KeyService;
-  /** 長い計算を受ける Containers (src/container.ts)。本番だけ */
-  LONG?: DurableObjectNamespace;
 };
 
-const API_VERSION = "0.6.0";
+const API_VERSION = "0.7.0";
 const RATE_LIMIT =
   "無料のキーは 1 分に 300 回・1 日 5 万回、Pro のキーは 1 分に 3,000 回、キーなしは IP アドレスごとに 1 分に 10 回・1 日 100 回まで";
 const ATTRIBUTION = ["© OpenStreetMap contributors", "出典: 国土地理院 (標高タイル)"];
@@ -64,10 +51,7 @@ export const MATRIX_LIMITS = {
   car: { budget: 300, points: 1000 },
 } as const;
 
-/** 有料プランの長い計算 (Containers、src/server.ts の LONG) の分数の上限。応答の説明に書く */
-export const LONG_MINUTES = 180;
-
-/** 計算する場所ごとの上限。Workers の isolate (WORKER) と、長い計算を受ける Containers (LONG、src/server.ts) */
+/** 計算する場所の上限。Workers の isolate (WORKER)。セルフホストで広いメモリに置くときは大きくする */
 export type Runtime = {
   /** 到達圏・経路・所要時間の分数の上限 (経路タイルの上の分)。無ければ移動手段ごとの MODES */
   minutes?: number;
@@ -80,18 +64,8 @@ export type Runtime = {
   isochroneTileBytes: number;
   /** 所要時間・経路で、次の探索のために持っておく経路タイルの量 (節点と移動手段のアーカイブそれぞれ) */
   matrixTileBytes: number;
-  /**
-   * 経路タイルを探索が着く前に読み始める (NetworkOptions.readAhead)。1 回の読みが遅い Containers の中で、
-   * 読みを待つ時間を減らす。読むタイルが 1〜2 周り増えるので、メモリの狭い isolate では使わない
-   */
-  readAhead?: boolean;
   /** 所要時間の「少ない側の地点数 × max_minutes」の上限 (MATRIX_LIMITS の budget) に掛ける数 */
   matrixScale: number;
-  /**
-   * Workers の上限を超える呼び出しを Containers に回す (src/main.ts)。有料プランのキーだけ回し、ほかは 403 で断る。
-   * 無ければ (セルフホスト・テスト・Containers の中) 上限を超える呼び出しは 400
-   */
-  forward?: (env: Env, request: Request) => Promise<Response>;
 };
 
 /**
@@ -104,14 +78,6 @@ export const WORKER: Runtime = {
   matrixTileBytes: 24e6,
   matrixScale: 1,
 };
-
-/** 移動手段ごとの、経路タイルの上で最も速い分速 (m)。直線距離をこれで割った分数より早くは着かない */
-const FASTEST = {
-  // 経路タイルの車の速さは高速道路の 70km/h が最も速い (build/routing_build/build.py の CAR_KMH)
-  car: 70_000 / 60,
-  // 坂の下り (Tobler の式で勾配 -5%) で平らな道の 1.2 倍ほど
-  walk: 80 * 1.2,
-} as const;
 
 /** 経路の地点数 (出発地・経由地・目的地) の上限。区間ごとに 1 回探索するので、車の上限の分数の区間を並べても 20 秒ほどに収まる数にする */
 export const ROUTE_POINTS = 10;
@@ -144,12 +110,10 @@ type ErrorCode =
   | "not_found"
   | "method_not_allowed"
   | "rate_limited"
-  | "plan_required"
   | "internal";
 
 const STATUS: Record<ErrorCode, 400 | 401 | 403 | 404 | 405 | 429 | 502> = {
   invalid_request: 400,
-  plan_required: 403,
   invalid_key: 401,
   key_suspended: 403,
   origin_not_allowed: 403,
@@ -181,12 +145,6 @@ export const fromQueria: Load = (env, waitUntil) => {
   return open(waitUntil);
 };
 
-/** 2 点の間を移動手段で行くのに、経路タイルの上で少なくとも何分かかるか */
-const atLeast = (mode: keyof typeof MODES, a: LngLat, b: LngLat) =>
-  meters([a.lng, a.lat], [b.lng, b.lat]) / FASTEST[mode];
-
-type LngLat = { lng: number; lat: number };
-
 export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
   const budget = memoryBudget(runtime.budgetMb);
   const BUDGET_MB = runtime.budgetMb;
@@ -194,36 +152,11 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
   const isochroneMax = (mode: keyof typeof MODES) => runtime.minutes ?? MODES[mode].maxMinutes;
   /** 経路・所要時間の分数の上限 (経路タイルの上の分) */
   const pathMax = (mode: keyof typeof MODES) => runtime.minutes ?? MODES[mode].pathMinutes;
-  /**
-   * Workers の上限を超える呼び出しを、有料プランのキーなら Containers に回す (応答は Forwarded で投げる)。
-   * 回さないときは何もしない。body は検査した本文 (POST)。本文は検査で読み終えているので、作り直して渡す
-   */
-  const longer = async (c: AppContext, body?: unknown) => {
-    if (!runtime.forward || c.get("tier") !== "pro") return;
-    const headers = new Headers(c.req.raw.headers);
-    headers.delete("content-length");
-    const request =
-      body === undefined
-        ? c.req.raw
-        : new Request(c.req.url, { method: "POST", headers, body: JSON.stringify(body) });
-    throw new Forwarded(await runtime.forward(c.env, request));
-  };
-  /** 上限を超えて回せないとき。本番 (forward あり) は有料プランで受けると伝える */
+  /** 上限を超えた呼び出し */
   const tooLong = (c: Context, message: string) =>
-    runtime.forward
-      ? c.json(
-          {
-            error: {
-              code: "plan_required" as const,
-              message: `${message}。これより長い計算は有料プランのキーで受けます`,
-            },
-          },
-          403,
-          { "Cache-Control": "no-store" },
-        )
-      : c.json({ error: { code: "invalid_request" as const, message } }, 400, {
-          "Cache-Control": "no-store",
-        });
+    c.json({ error: { code: "invalid_request" as const, message } }, 400, {
+      "Cache-Control": "no-store",
+    });
   const waitUntilOf = (c: Context) => {
     try {
       const ctx = c.executionCtx;
@@ -232,7 +165,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
       return undefined;
     }
   };
-  const app = new OpenAPIHono<{ Bindings: Env; Variables: Variables }>({
+  const app = new OpenAPIHono<{ Bindings: Env }>({
     defaultHook: (result, c) => {
       if (result.success) return undefined;
       const issue = result.error.issues[0];
@@ -241,7 +174,6 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
   });
 
   app.onError((err, c) => {
-    if (err instanceof Forwarded) return err.response;
     // 本文を JSON として読めないとき、検査の前に hono が 400 の HTTPException を投げる
     if (err instanceof HTTPException && err.status === 400)
       return fail(c, "invalid_request", "リクエストの本文を JSON として読めません");
@@ -264,7 +196,6 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     if (!ACCEPTED[c.req.path]?.includes(c.req.method)) return next();
     const checked = await checkKey(c.env.KEYS, "routes", c.req.raw);
     if (!checked.ok) return fail(c, checked.code, checked.message);
-    c.set("tier", checked.tier);
     return next();
   });
 
@@ -319,7 +250,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     summary: "到達圏",
     description: [
       "地点から道のりで何分で行けるか (来られるか) の範囲を返す。地点は最も近い道に寄せ、その道の途中から数える。",
-      `分数の上限は徒歩が ${MODES.walk.maxMinutes} 分、車が ${MODES.car.maxMinutes} 分 (有料プランのキーは ${LONG_MINUTES} 分)。`,
+      `分数の上限は徒歩が ${MODES.walk.maxMinutes} 分、車が ${MODES.car.maxMinutes} 分。`,
       "速さは徒歩が平らな道で分速 80m (walk_speed で変えられる。坂の上りと急な下りは Tobler のハイキング関数で遅くし、slope=false で坂を入れない)、車は道路の種類ごとの控えめな走行速度。信号待ち・混雑の時間帯は見ない。",
       `徒歩の分数の上限は分速 80m のときの値で、分速を変えると上限も変わる (分速 ${TILE_WALK_SPEED}m で ${MODES.walk.maxMinutes} 分、${TILE_WALK_SPEED * MODES.walk.maxMinutes}m 分まで)。`,
     ].join(""),
@@ -353,9 +284,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
       },
       400: error("問い合わせの誤り"),
       401: error("API キーが無効"),
-      403: error(
-        "Origin が登録されていない、キーが停止している、または上限を超える計算に有料プランのキーが要る (plan_required)",
-      ),
+      403: error("Origin が登録されていない、キーが停止している"),
       429: error("回数の上限を超えた"),
       502: error("経路タイルを読めない"),
     },
@@ -368,7 +297,6 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     // 経路タイルの上での分数。上限もこれで見る
     const tileMinutes = minutes * scaleOf(mode, walk_speed);
     if (tileMinutes > maxMinutes) {
-      await longer(c);
       return tooLong(
         c,
         `minutes: ${mode} は ${Math.floor((maxMinutes / scaleOf(mode, walk_speed)) * 10) / 10} 分までです`,
@@ -382,7 +310,6 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         loaded.network(profileOf(mode, slope), {
           direction,
           maxBytes: runtime.isochroneTileBytes,
-          readAhead: runtime.readAhead,
         }),
         {
           center: { lng, lat },
@@ -439,7 +366,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         .positive()
         .optional()
         .openapi({
-          description: `これより遠い組は null にする。小さくすると速く返る。既定は徒歩 ${MODES.walk.pathMinutes} 分、車 ${MODES.car.pathMinutes} 分。有料プランのキーは ${LONG_MINUTES} 分まで`,
+          description: `これより遠い組は null にする。小さくすると速く返る。既定は徒歩 ${MODES.walk.pathMinutes} 分、車 ${MODES.car.pathMinutes} 分`,
         }),
       slope: z.boolean().default(true).openapi({ description: "徒歩だけ。false なら坂を入れない" }),
       walk_speed: z
@@ -489,9 +416,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
       200: { content: { "application/json": { schema: Matrix } }, description: "所要時間" },
       400: error("問い合わせの誤り"),
       401: error("API キーが無効"),
-      403: error(
-        "Origin が登録されていない、キーが停止している、または上限を超える計算に有料プランのキーが要る (plan_required)",
-      ),
+      403: error("Origin が登録されていない、キーが停止している"),
       429: error("回数の上限を超えた"),
       502: error("経路タイルを読めない"),
     },
@@ -510,20 +435,11 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     const bad = (message: string) =>
       c.json({ error: { code: "invalid_request", message } }, 400, { "Cache-Control": "no-store" });
     if (max_minutes !== undefined && max_minutes > maxMinutes) {
-      await longer(c, body);
       return tooLong(c, `max_minutes: ${mode} は ${maxMinutes} 分までです`);
     }
-    // 分数を渡されず、上限までに着かないことが直線距離から確かな組があれば、最初から Containers で計算する
-    if (
-      max_minutes === undefined &&
-      sources.some((a) => targets.some((b) => atLeast(mode, a, b) > tileMax))
-    )
-      await longer(c, body);
     const max = max_minutes ?? maxMinutes;
     const fewer = Math.min(sources.length, targets.length);
     if (fewer * max * scale > limit.budget) {
-      // Containers は地点を多く受けるので、有料プランのキーなら回す
-      await longer(c, body);
       return bad(
         `sources・targets: ${mode} は少ない側の地点数 × max_minutes を ${Math.floor(limit.budget / scale)} までにしてください (いまは ${fewer} × ${max})`,
       );
@@ -541,7 +457,6 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         matrix(
           loaded.network(profileOf(mode, slope), {
             maxBytes: runtime.matrixTileBytes,
-            readAhead: runtime.readAhead,
             direction: sources.length <= targets.length ? "out" : "in",
           }),
           {
@@ -552,11 +467,6 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         ),
       waitUntilOf(c),
     );
-    // 分数を渡されず、道に寄せた組が上限までに着かなければ、Containers で計算し直す (直線距離では近いのに遠回りの組)
-    const unreached = m.minutes.some((row, i) =>
-      row.some((t, j) => t === null && m.sources[i] && m.targets[j]),
-    );
-    if (max_minutes === undefined && unreached) await longer(c, body);
     const snapped = (p: (typeof m.sources)[number]) =>
       p
         ? { lng: round(p.lng, 6), lat: round(p.lat, 6), snap_distance_m: Math.round(p.distance) }
@@ -637,7 +547,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     description: [
       "出発地から経由地を順に通って目的地まで、最も早く着く道のりの線・長さ・所要時間を返す。",
       "地点は到達圏と同じく最も近い道に寄せ、その道の途中から数える。速さも到達圏・所要時間と同じ。",
-      `区間ごとの所要時間の上限は徒歩 ${MODES.walk.pathMinutes} 分、車 ${MODES.car.pathMinutes} 分 (徒歩は分速 ${TILE_WALK_SPEED}m のときの値で、分速を変えると上限も変わる。有料プランのキーは ${LONG_MINUTES} 分) まで。上限までに着かない区間と、近くに道が無い地点は 404 で返す。`,
+      `区間ごとの所要時間の上限は徒歩 ${MODES.walk.pathMinutes} 分、車 ${MODES.car.pathMinutes} 分 (徒歩は分速 ${TILE_WALK_SPEED}m のときの値で、分速を変えると上限も変わる) まで。上限までに着かない区間と、近くに道が無い地点は 404 で返す。`,
       "回数の上限は 1 回の呼び出しで 1 回と数える。",
     ].join(""),
     request: {
@@ -647,9 +557,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
       200: { content: { "application/geo+json": { schema: RouteFeature } }, description: "経路" },
       400: error("問い合わせの誤り"),
       401: error("API キーが無効"),
-      403: error(
-        "Origin が登録されていない、キーが停止している、または上限を超える計算に有料プランのキーが要る (plan_required)",
-      ),
+      403: error("Origin が登録されていない、キーが停止している"),
       404: error("上限の分数までに着かない区間がある、または近くに道が無い地点がある"),
       429: error("回数の上限を超えた"),
       502: error("経路タイルを読めない"),
@@ -661,9 +569,6 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     const { points, mode, slope, walk_speed } = body;
     const scale = scaleOf(mode, walk_speed);
     const tileMax = pathMax(mode);
-    // 上限までに着かないことが直線距離から確かな区間があれば、最初から Containers で計算する
-    if (points.slice(1).some((b, i) => atLeast(mode, points[i], b) > tileMax))
-      await longer(c, body);
     const loaded = await load(c.env, waitUntilOf(c)).catch((e: unknown) => {
       throw new Unavailable("経路タイルを読めません", { cause: e });
     });
@@ -674,7 +579,6 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         route(
           loaded.network(profileOf(mode, slope), {
             maxBytes: runtime.matrixTileBytes,
-            readAhead: runtime.readAhead,
             direction: "out",
           }),
           {
@@ -693,7 +597,6 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     const legs = r.legs.flatMap((leg) => (leg ? [leg] : []));
     const missing = r.legs.findIndex((leg) => !leg);
     if (missing >= 0) {
-      await longer(c, body);
       return notFound(
         `points[${missing}] から points[${missing + 1}] まで、${Math.floor((tileMax / scale) * 10) / 10} 分までに着く道がありません`,
       );
@@ -752,7 +655,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         "- `POST /v1/matrix`: 出発地から目的地への所要時間をまとめて返す",
         "- `POST /v1/route`: 経由地を順に通る道のりの線・長さ・所要時間を返す",
         "計算は npm の `@queria-io/routes` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
-        `分数の上限は、到達圏が徒歩 ${MODES.walk.maxMinutes} 分・車 ${MODES.car.maxMinutes} 分、経路と所要時間が徒歩 ${MODES.walk.pathMinutes} 分・車 ${MODES.car.pathMinutes} 分。有料プランのキーなら、これを超える呼び出しも ${LONG_MINUTES} 分まで同じ呼び方で受け、Cloudflare Containers で計算して返す (止まっているコンテナを起こすときは 1 分ほど余計にかかる)。無料のキーでは 403 (\`plan_required\`) を返す。`,
+        `分数の上限は、到達圏が徒歩 ${MODES.walk.maxMinutes} 分・車 ${MODES.car.maxMinutes} 分、経路と所要時間が徒歩 ${MODES.walk.pathMinutes} 分・車 ${MODES.car.pathMinutes} 分。`,
         "API キーを `key` のクエリか `Authorization: Bearer` で渡す。キーは [queria.io](https://queria.io/settings/developer-keys) でログインして発行する。ブラウザから呼ぶときは、呼び出し元の Origin をキーに登録する。",
         `呼び出しの回数の上限は、${RATE_LIMIT}。結果を公開するときは \`source.attribution\` の出典も表示する。`,
         "`info.version` はセマンティックバージョニングで付ける。1.0.0 より前は互換性を約束しない。",
