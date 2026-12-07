@@ -73,9 +73,14 @@ const env: Env = {
 };
 const load = fromDataset(env.DATASET, { ...viaWorker, cache: memoryCache(CACHE_BYTES) });
 const loadStats = fromMeshDataset(env.STATS_DATASET, viaWorker);
+/**
+ * Node.js には waitUntil が無いので、後ろで流すだけにする。渡さないと refs/heads/main を読み直さず、
+ * コンテナが動き続けるあいだ最初に開いたバージョンを使い続ける
+ */
+const background = (p: Promise<unknown>) => void p.catch(console.error);
 const app = makeApp(
-  () => load(),
-  () => loadStats(),
+  () => load(background),
+  () => loadStats(background),
   LONG,
 );
 

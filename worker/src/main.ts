@@ -12,6 +12,11 @@ export default makeApp(fromQueria, statsFromQueria, {
   ...WORKER,
   forward: (env, request) => {
     if (!env.LONG) throw new Unavailable("長い計算の置き場がありません");
-    return env.LONG.getByName(`long-${Math.floor(Math.random() * POOL)}`).fetch(request);
+    // コンテナを起こせないときは、ほかの読めないときと同じく 502 で理由を返す
+    return env.LONG.getByName(`long-${Math.floor(Math.random() * POOL)}`)
+      .fetch(request)
+      .catch((e: unknown) => {
+        throw new Unavailable("長い計算の置き場に届きません", { cause: e });
+      });
   },
 });

@@ -497,7 +497,9 @@ export const makeApp = (
       },
       400: error("問い合わせの誤り"),
       401: error("API キーが無効"),
-      403: error("Origin が登録されていない、またはキーが停止している"),
+      403: error(
+        "Origin が登録されていない、キーが停止している、または上限を超える計算に有料プランのキーが要る (plan_required)",
+      ),
       429: error("回数の上限を超えた"),
       502: error("経路タイルか 250m メッシュの表を読めない"),
     },
@@ -689,7 +691,9 @@ export const makeApp = (
       200: { content: { "application/json": { schema: Matrix } }, description: "所要時間" },
       400: error("問い合わせの誤り"),
       401: error("API キーが無効"),
-      403: error("Origin が登録されていない、またはキーが停止している"),
+      403: error(
+        "Origin が登録されていない、キーが停止している、または上限を超える計算に有料プランのキーが要る (plan_required)",
+      ),
       429: error("回数の上限を超えた"),
       502: error("経路タイルを読めない"),
     },
@@ -719,10 +723,13 @@ export const makeApp = (
       await longer(c, body);
     const max = max_minutes ?? maxMinutes;
     const fewer = Math.min(sources.length, targets.length);
-    if (fewer * max * scale > limit.budget)
+    if (fewer * max * scale > limit.budget) {
+      // Containers は地点を多く受けるので、有料プランのキーなら回す
+      await longer(c, body);
       return bad(
         `sources・targets: ${mode} は少ない側の地点数 × max_minutes を ${Math.floor(limit.budget / scale)} までにしてください (いまは ${fewer} × ${max})`,
       );
+    }
     if (Math.max(sources.length, targets.length) > limit.points)
       return bad(`sources・targets: ${limit.points} 地点までにしてください`);
     const loaded = await load(c.env, waitUntilOf(c)).catch((e: unknown) => {
@@ -841,7 +848,9 @@ export const makeApp = (
       200: { content: { "application/geo+json": { schema: RouteFeature } }, description: "経路" },
       400: error("問い合わせの誤り"),
       401: error("API キーが無効"),
-      403: error("Origin が登録されていない、またはキーが停止している"),
+      403: error(
+        "Origin が登録されていない、キーが停止している、または上限を超える計算に有料プランのキーが要る (plan_required)",
+      ),
       404: error("上限の分数までに着かない区間がある、または近くに道が無い地点がある"),
       429: error("回数の上限を超えた"),
       502: error("経路タイルを読めない"),
