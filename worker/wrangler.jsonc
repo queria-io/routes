@@ -1,10 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "queria-routes",
-  // src/index.ts の API に、長い計算を Containers に回す口を足した入口
-  "main": "src/main.ts",
-  // Containers の中で動かす API (src/server.ts) を 1 ファイルにまとめ、container/Dockerfile が入れる
-  "build": { "command": "pnpm build:container" },
+  "main": "src/index.ts",
   // ../js のソースを直接読む (npm の @queria-io/routes は dist を指す)
   "alias": { "@queria-io/routes": "../js/src/index.ts" },
   "compatibility_date": "2025-12-01",
@@ -24,17 +21,7 @@
     // API キーの照合と回数の上限 (src/keys.ts)。queria.io の queria-api-keys
     { "binding": "KEYS", "service": "queria-api-keys" },
   ],
-  // Workers の上限を超える有料プランの呼び出しを受ける Containers (src/container.ts)
-  "containers": [
-    {
-      "class_name": "LongRoutes",
-      "scheduling_policy": "durable_object",
-      "images": { "base": { "dockerfile": "./container/Dockerfile" } },
-      // 省くとルートの observability を引き継がず、コンテナの標準出力がログに出ない
-      "observability": { "enabled": true },
-    },
-  ],
-  "durable_objects": { "bindings": [{ "name": "LONG", "class_name": "LongRoutes" }] },
-  "exports": { "LongRoutes": { "type": "durable-object", "storage": "sqlite" } },
+  // 長い計算の Containers (LongRoutes) はやめた。名前空間を消す
+  "exports": { "LongRoutes": { "type": "durable-object", "state": "deleted" } },
   "observability": { "enabled": true, "head_sampling_rate": 1, "issues": { "enabled": true } },
 }
