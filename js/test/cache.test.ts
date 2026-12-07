@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { cached, pmtilesNetworks } from "../src/source";
+import { cached, pmtilesNetworks, readingAhead } from "../src/source";
+import type { ProfileTile } from "../src/tiles";
 
 describe("cached", () => {
   it("reads a tile once", async () => {
@@ -49,5 +50,23 @@ describe("pmtilesNetworks", () => {
     expect(walk.nodes).toBe(car.nodes);
     expect(networks("walk").profile).toBe(walk.profile);
     expect(opened).toEqual(["nodes", "walk", "car"]);
+  });
+});
+
+describe("readingAhead", () => {
+  it("starts reading the linked profile tiles and the node tiles, without going further", async () => {
+    const profiles: number[] = [];
+    const nodes: number[] = [];
+    const links: Record<number, number[]> = { 1: [2, 3, 2], 2: [1, 4], 3: [1] };
+    const tile = (t: number) => ({ extTile: Uint32Array.from(links[t] ?? []) }) as ProfileTile;
+    const profile = readingAhead(
+      async (t) => (profiles.push(t), tile(t)),
+      async (t) => (nodes.push(t), undefined),
+    );
+    await profile(1);
+    await new Promise((r) => setTimeout(r));
+
+    expect(profiles).toEqual([1, 2, 3]);
+    expect(nodes.sort((a, b) => a - b)).toEqual([1, 2, 3]);
   });
 });
