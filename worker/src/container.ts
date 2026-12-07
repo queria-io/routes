@@ -57,7 +57,6 @@ export class LongRoutes extends DurableObject<Env> {
         enableInternet: false,
         env: {
           DATASET: this.env.DATASET,
-          STATS_DATASET: this.env.STATS_DATASET,
           DATA_OVER_HTTP: "1",
         },
       });

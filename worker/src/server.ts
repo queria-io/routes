@@ -7,7 +7,6 @@ import type { HttpOptions } from "@queria-io/fdl-js";
 
 import { type Env, LONG_MINUTES, makeApp, type Runtime } from "./index";
 import { fromDataset, type RangeCache } from "./source";
-import { fromMeshDataset } from "./stats";
 
 /** 車 3 時間まで。standard-2 (6GiB) で、車 3 時間の経路 1 本が 1GB ほど */
 export const LONG: Runtime = {
@@ -68,22 +67,14 @@ const viaWorker: HttpOptions =
         },
       };
 
-const env: Env = {
-  DATASET: process.env.DATASET ?? "queria/routes",
-  STATS_DATASET: process.env.STATS_DATASET ?? "queria/area_profile",
-};
+const env: Env = { DATASET: process.env.DATASET ?? "queria/routes" };
 const load = fromDataset(env.DATASET, { ...viaWorker, cache: memoryCache(CACHE_BYTES) });
-const loadStats = fromMeshDataset(env.STATS_DATASET, viaWorker);
 /**
  * Node.js には waitUntil が無いので、後ろで流すだけにする。渡さないと refs/heads/main を読み直さず、
  * コンテナが動き続けるあいだ最初に開いたバージョンを使い続ける
  */
 const background = (p: Promise<unknown>) => void p.catch(console.error);
-const app = makeApp(
-  () => load(background),
-  () => loadStats(background),
-  LONG,
-);
+const app = makeApp(() => load(background), LONG);
 
 serve({
   port: Number(process.env.PORT ?? 8080),

@@ -3,10 +3,10 @@
 道路網を地図タイルに分けた経路タイルと、それを読んで到達圏を計算するライブラリです。到達圏の計算はブラウザでも Cloudflare Workers などのサーバーレス環境でも同じコードで動きます。探索が届いたタイルだけを読むので、広い道路網を全部読み込まずに計算できます。
 
 - `docs/spec.md`: 経路タイルの仕様（PMTiles v3、ズーム 12、節点と移動手段ごとの隣接リスト）
-- `docs/accuracy.md`: 到達圏の形と所要時間を Valhalla と、`stats=census` の人口を町丁目の按分と比較した結果
+- `docs/accuracy.md`: 到達圏の形と所要時間を Valhalla と比較した結果
 - `build/`: OpenStreetMap の抽出（`.osm.pbf`）から経路タイルを作る Python のスクリプト
 - `js/`: 経路タイルを読んで到達圏を計算する TypeScript のライブラリ（npm `@queria-io/routes`）
-- `worker/`: 到達圏・所要時間・経路・範囲の中の統計の API（`routes.queria.io/v1/isochrone`・`/v1/matrix`・`/v1/route`・`/v1/stats`・`/v1/threshold`）。Cloudflare Workers で `js/` のライブラリを呼ぶ。自分の Cloudflare アカウントでも動かせる（[セルフホスト](#セルフホスト)）
+- `worker/`: 到達圏・所要時間・経路の API（`routes.queria.io/v1/isochrone`・`/v1/matrix`・`/v1/route`）。Cloudflare Workers で `js/` のライブラリを呼ぶ。自分の Cloudflare アカウントでも動かせる（[セルフホスト](#セルフホスト)）
 - 直下: 日本の経路タイルを Queria のデータセット `routes` として公開するビルド（`main.py`・`models/`・`tabledoc.yml`）。毎月 `.github/workflows/sync.yml` が OpenStreetMap の日本の抽出から作り直す
 
 ## 使い方
@@ -85,50 +85,7 @@ curl "https://routes.queria.io/v1/isochrone?lng=139.3943&lat=35.6795&minutes=10&
 
 応答は GeoJSON の Feature で、`geometry` が到達圏の MultiPolygon、`properties` が条件、`source` が経路タイルのバージョンと出典です。仕様は `/docs` と `/openapi.json` にあります。経路タイルは Queria の `routes` データセットの `main.tiles` が指すアセットを読みます。
 
-`stats` を付けると、到達圏の中の値を `properties.stats` に返します。カンマ区切りで複数指定でき（例: `stats=census,facilities,meshes`）、付けても 1 回と数えます。人口と世帯は Queria の `area_profile` データセットの `profile.mesh_250m`（250m メッシュごとに 1 行）を、到達圏が重なる面積の割合（`meshShares`）で按分して合計します。メッシュの中では人が一様に住んでいると仮定しています。
-
-- `census`: 令和2年国勢調査の 250m メッシュ統計の人口・男女・年齢区分（15 歳未満・15〜64 歳・65 歳以上・75 歳以上・85 歳以上・95 歳以上、それぞれ男女別）・外国人人口・世帯数・世帯人員（1 人〜7 人以上）・核家族世帯・高齢単身世帯・高齢夫婦世帯・6 歳未満や 65 歳以上の世帯員のいる世帯。秘匿のメッシュは年齢や世帯の種類の内訳が無いので、内訳の合計が `population`・`households` に届かないことがあります
-- `facilities`: 到達圏の中の Overture Maps の施設の件数（全体・飲食・食料品・買い物・医療・教育）。到達圏に丸ごと入るメッシュは `profile.mesh_250m` の件数を足し、端のメッシュは `profile.mesh_250m_facility` の施設の位置が到達圏に入るかで数えます。按分はしません
-- `meshes`: 重なる 250m メッシュごとのコード・割合と、按分する前のメッシュの人口・世帯・施設の件数、人口・高齢化率・施設の件数の全国・同じ都道府県・同じ市区町村の 250m メッシュの中のパーセンタイル（`percentile`）。地図にメッシュを塗るときに使います
-
-円や手で描いた範囲の中の値は `/v1/stats` で返します。中身は到達圏の `stats` と同じで、`stats` を省くと `census` を返します。
-
-```bash
-# 中心から半径 1km の円
-curl "https://routes.queria.io/v1/stats?lng=139.3952&lat=35.6713&radius_m=1000&stats=census,facilities&key=qa_..."
-# GeoJSON の Polygon か MultiPolygon（Feature に包んでもよい）
-curl -X POST "https://routes.queria.io/v1/stats?key=qa_..." -H "Content-Type: application/json" \
-  -d '{"area":{"type":"Polygon","coordinates":[[[139.38,35.66],[139.40,35.66],[139.40,35.68],[139.38,35.68],[139.38,35.66]]]},"stats":["census","meshes"]}'
-```
-
-円は球面上で中心から 64 方位に半径だけ進んだ点を結んだ多角形で、queria.io の SQL の関数 `trade_area_*` の円と同じ頂点です。半径は 10km まで、多角形は外接矩形が 250m メッシュ 20,000 個（約 1,250km²）・頂点 20,000 個までです。多角形の各環の向きは問いません（最初の環を外周、残りを穴とします）。人口の按分と施設の数え方が食い違わないように、辺が交わる多角形、多角形どうしの重なり、外周の外の穴は 400 で断ります。
-
-人口などが目標の値に届く範囲（限界値商圏）は `/v1/threshold` で返します。`target` は `census` の値の名前（既定 `population`）、`value` が目標の値で、`mode` が `walk`・`car` なら到達圏の分数（1 分刻み）、`circle` なら円の半径（50m 刻み）のうち、値が `value` 以上になる最小のものを返します。
-
-```bash
-curl "https://routes.queria.io/v1/threshold?lng=139.3952&lat=35.6713&target=population&value=30000&mode=walk&key=qa_..."
-```
-
-応答の `properties` に `minutes` か `radius_m`、上限（徒歩 60 分・車 60 分・半径 10km）までに届いたか（`reached`）、その範囲の `stats` を返します。範囲は広げても値が減らないので、1・2・4・8… と倍にして届く段を見つけ、その間を二分探索します。到達圏は上限の 1/4 の分数まで 1 回探索して輪郭だけ引き直し（`isochroneLevels`）、届かなければ上限まで探索し直します。そのため同じ分数の `/v1/isochrone` と輪郭が格子の間隔ほどずれることがあります。日野駅付近（139.3952, 35.6713）では、人口 3 万人に届く円は半径 1,050m、人口 1 万人に届く徒歩は 10 分でした。
-
-候補地を比べるときは、`POST /v1/stats` に `points`（20 地点まで）と、円の `radius_m` か到達圏の `isochrone` を渡します。どの地点にも同じ形の円か到達圏を取り、その中の `stats`（`census`・`facilities`）を地点ごとに返します。値は `/v1/stats` と同じです。候補地の点数付け（どの値をどれだけ重く見るか）は使う側で決めます。
-
-```bash
-curl -X POST "https://routes.queria.io/v1/stats?key=qa_..." -H "Content-Type: application/json" \
-  -d '{"points":[{"id":"日野駅","lng":139.3943,"lat":35.6795},{"id":"豊田駅","lng":139.3815,"lat":35.6578}],"isochrone":{"mode":"walk","minutes":10},"stats":["census","facilities"]}'
-```
-
-円は `"radius_m":1000`、到達圏は `"isochrone":{"mode":"walk","minutes":10}` のように渡し、到達圏は `direction`・`slope`・`walk_speed` も `/v1/isochrone` と同じく渡せます。`points` のときは `meshes` を指定できません。応答は GeoJSON の FeatureCollection で、`features` が `points` と同じ順に並び、`properties` に `id`・`center`・`stats` を返します。`"geometry": true` を渡すと各地点の範囲を `geometry` に入れます（既定は `null`）。道に寄せられない地点は到達圏が空で、値は 0 です。
-
-到達圏は地点ごとに 1 回ずつ計算するので、地点ごとの（分数 ÷ 分数の上限）² の合計を徒歩 20、車 1 までにしています（徒歩は 60 分でも 20 地点、車は 60 分で 1 地点・30 分で 4 地点・15 分で 16 地点）。地点は 1 つずつ数え、到達圏の格子と読んだメッシュの行は地点ごとに手放します。手元の `wrangler dev` から data.queria.io を公開の URL で読んで測った結果（`census,facilities`、2 回目）は次のとおりです。地点は新宿の周りに 1km おきに置きました。
-
-| 条件 | 応答時間 |
-|---|---|
-| 円 3km、20 地点 | 6.9 秒 |
-| 円 10km、20 地点 | 15.3 秒 |
-| 徒歩 60 分、20 地点 | 13.9 秒 |
-| 車 15 分、20 地点 | 19.6 秒 |
-| 車 30 分、5 地点 | 13.2 秒 |
+到達圏や円の中の人口・世帯・施設と、人口などが目標に届く範囲（限界値商圏）は、analytics.queria.io（[queria-io/analytics](https://github.com/queria-io/analytics)）の `/v1/stats`・`/v1/threshold` が返します。到達圏の応答の `geometry` を、そのまま `POST /v1/stats` の `area` に渡せます。
 
 所要時間は `POST /v1/matrix` に出発地と目的地を JSON で渡します。
 
@@ -230,7 +187,7 @@ OSM_PBF=japan-latest.osm.pbf scripts/build.sh
 
 ## セルフホスト
 
-自分の Cloudflare アカウントの Worker として、同じ API（`worker/`）を動かせます。経路タイルと 250m メッシュの表は自分の R2 バケットに写して読みます。写すのは更新のときだけで、API を呼ぶたびに data.queria.io を読むことはありません。Node.js・pnpm・[uv](https://docs.astral.sh/uv/) を使います。
+自分の Cloudflare アカウントの Worker として、同じ API（`worker/`）を動かせます。経路タイルは自分の R2 バケットに写して読みます。写すのは更新のときだけで、API を呼ぶたびに data.queria.io を読むことはありません。Node.js・pnpm・[uv](https://docs.astral.sh/uv/) を使います。
 
 ```bash
 cd js
@@ -258,7 +215,7 @@ pnpm self-host
 
 `https://routes.<アカウントのサブドメイン>.workers.dev` で API が動きます。設定は [`worker/wrangler.self-host.jsonc`](worker/wrangler.self-host.jsonc) にあります。
 
-- `pnpm mirror` は [`fdl mirror`](https://fdl.queria.io/reference/cli#fdl-mirror) で、経路タイル（`queria/routes`）と、250m メッシュの表（`queria/area_profile`）の今のバージョンを `s3://routes-data/datasets/<データセット>/` に写します。data.queria.io への要求は 1 分に 200 回までに間引くので、トークンなしの上限（IP アドレスごとに 1 分 300 回）の中で写せます。バケット名を変えるときは `R2_BUCKET` に入れ、`wrangler.self-host.jsonc` の `bucket_name` も合わせます
+- `pnpm mirror` は [`fdl mirror`](https://fdl.queria.io/reference/cli#fdl-mirror) で、経路タイル（`queria/routes`）の今のバージョンを `s3://routes-data/datasets/<データセット>/` に写します。data.queria.io への要求は 1 分に 200 回までに間引くので、トークンなしの上限（IP アドレスごとに 1 分 300 回）の中で写せます。バケット名を変えるときは `R2_BUCKET` に入れ、`wrangler.self-host.jsonc` の `bucket_name` も合わせます
 - Queria のデータは更新されます。追従するのは必要なときだけで構いません。追従するときは `pnpm mirror` をもう一度実行します。写してあるファイルは飛ばすので、新しいファイルだけが写ります。`pnpm mirror --prune` で、今のバージョンが使わない古いファイルをバケットから消せます
 - データの更新を引き受ける代わりに、API の呼び出しに Queria への依存も料金もありません
 - API キーの照合と回数の上限は付けていません。外に公開するときは、Cloudflare の WAF のレート制限などで上限をかけます

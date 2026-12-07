@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { memoryNetwork, twoWay } from "../../js/test/fixture";
-import { meshCell, meshCode } from "@queria-io/routes";
-import { type Load, type LoadStats, makeApp } from "../src/index";
+import { type Load, makeApp } from "../src/index";
 
 /** 東西に 100m おきの 40 個の節点を結ぶ道。徒歩で 1 区間 75 秒 (分速 80m) */
 const ORIGIN = { lng: 139.4385, lat: 35.7108 };
@@ -15,33 +14,8 @@ const { network } = memoryNetwork(
   twoWay(lon.slice(1).map((_, i) => [i, i + 1, 75])),
 );
 const load: Load = async () => ({ version: "routes-20261202-abcdef12", network: () => network });
-/** 中心の 250m メッシュに 1,000 人・400 世帯が住み、中心に飲食店が 1 件ある */
-const centerMesh = meshCode(
-  [Math.floor(ORIGIN.lng / meshCell(250).lng), Math.floor(ORIGIN.lat / meshCell(250).lat)],
-  250,
-);
-const loadStats: LoadStats = async () => ({
-  version: "area_profile-20261202-abcdef12",
-  rows: async (codes) =>
-    codes.includes(centerMesh)
-      ? [
-          {
-            mesh_code: centerMesh,
-            census_population: 1000n,
-            census_households: 400n,
-            census_population_65_over: null,
-            facility_count: 20n,
-            food_count: 8n,
-          },
-        ]
-      : [],
-  points: async (codes) =>
-    codes.includes(centerMesh)
-      ? [{ mesh_code: centerMesh, longitude: ORIGIN.lng, latitude: ORIGIN.lat, category: "food" }]
-      : [],
-});
-const app = makeApp(load, loadStats);
-const env = { DATASET: "queria/routes", STATS_DATASET: "queria/area_profile" };
+const app = makeApp(load);
+const env = { DATASET: "queria/routes" };
 const get = (query: string) => app.request(`/v1/isochrone?${query}`, {}, env);
 
 type Body = {
@@ -94,55 +68,6 @@ describe("GET /v1/isochrone", () => {
     const xs = body.geometry.coordinates[0][0].map(([x]) => x);
     expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(0.008);
     expect(Math.max(...xs) - Math.min(...xs)).toBeLessThan(0.011);
-  });
-
-  it("apportions the census population of the meshes the area covers", async () => {
-    const res = await get("lng=139.4385&lat=35.7108&minutes=5&stats=census");
-    const body = await json(res);
-    const census = (body.properties.stats as { census: Record<string, unknown> }).census;
-
-    expect(res.status).toBe(200);
-    expect(census.meshes).toBe(1);
-    expect(census.population).toBeGreaterThan(0);
-    expect(census.population).toBeLessThan(1000);
-    expect(census.population_65_over).toBe(0);
-    expect(census.source).toEqual({
-      dataset: "queria/area_profile",
-      version: "area_profile-20261202-abcdef12",
-      attribution: expect.any(Array),
-    });
-  });
-
-  it("returns facilities and meshes from one read when asked together", async () => {
-    const res = await get("lng=139.4385&lat=35.7108&minutes=5&stats=facilities,meshes");
-    const stats = (await json(res)).properties.stats as {
-      census?: unknown;
-      facilities: Record<string, unknown>;
-      meshes: { mesh_code: string; share: number; population: number | null }[];
-    };
-
-    expect(res.status).toBe(200);
-    expect(stats.census).toBeUndefined();
-    // 中心のメッシュは端なので、件数を按分せず中の点を数える
-    expect(stats.facilities.facility_count).toBe(1);
-    expect(stats.facilities.food_count).toBe(1);
-    expect(stats.facilities.meshes).toBe(1);
-    const center = stats.meshes.find((m) => m.mesh_code === centerMesh);
-    expect(center?.population).toBe(1000);
-    expect(center?.share).toBeGreaterThan(0);
-  });
-
-  it("refuses an unknown stats", async () => {
-    const res = await get("lng=139.4385&lat=35.7108&minutes=5&stats=census,shops");
-
-    expect(res.status).toBe(400);
-    expect((await json(res)).error.code).toBe("invalid_request");
-  });
-
-  it("leaves out stats unless asked", async () => {
-    const body = await json(await get("lng=139.4385&lat=35.7108&minutes=5"));
-
-    expect(body.properties.stats).toBeUndefined();
   });
 
   it("returns an empty area where there is no road", async () => {
@@ -265,13 +190,10 @@ describe("POST /v1/matrix", () => {
       lon.map(() => ORIGIN.lat),
       twoWay(lon.slice(1).map((_, i) => [i, i + 1, 150])),
     );
-    const slopes = makeApp(
-      async () => ({
-        version: "v",
-        network: (mode: string) => (mode === "walk_flat" ? network : uphill),
-      }),
-      loadStats,
-    );
+    const slopes = makeApp(async () => ({
+      version: "v",
+      network: (mode: string) => (mode === "walk_flat" ? network : uphill),
+    }));
     const ask = async (body: object) =>
       (await (
         await slopes.request(
@@ -416,10 +338,7 @@ describe("POST /v1/route", () => {
       lon.map(() => ORIGIN.lat),
       twoWay(lon.slice(1).map((_, i) => [i, i + 1, 150])),
     );
-    const far = await makeApp(
-      async () => ({ version: "v", network: () => slow }),
-      loadStats,
-    ).request(
+    const far = await makeApp(async () => ({ version: "v", network: () => slow })).request(
       "/v1/route",
       {
         method: "POST",

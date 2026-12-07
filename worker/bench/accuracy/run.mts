@@ -1,10 +1,8 @@
-// 本番と同じデータ (data.queria.io の routes・area_profile) で、到達圏と stats=census の値、
-// 到達圏の周りに置いた 200 地点から中心までの所要時間を計算する。
+// 本番と同じデータ (data.queria.io の routes) で、到達圏と、到達圏の周りに置いた 200 地点から中心までの所要時間を計算する。
 // 使い方: tsx bench/accuracy/run.mts SITES_JSON OUT_JSON
 import { readFile, writeFile } from "node:fs/promises";
-import { isochrone, matrix, meshShares } from "@queria-io/routes";
+import { isochrone, matrix } from "@queria-io/routes";
 import { fromDataset } from "../../src/source";
-import { censusOf, fromMeshDataset } from "../../src/stats";
 
 // API と同じ格子の間隔
 const SPACING: Record<string, number> = { walk: 30, car: 50 };
@@ -25,7 +23,6 @@ const cache = {
   put: async (url: RequestInfo | URL, res: Response) => void kept.set(String(url), res),
 };
 const loaded = await fromDataset("queria/routes", { cache })();
-const meshes = await fromMeshDataset("queria/area_profile")();
 
 // 決まった種の乱数 (Park–Miller)
 const random = (seed: number) => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -38,8 +35,6 @@ for (const site of sites) {
       minutes,
       spacing: SPACING[mode],
     });
-    const shares = meshShares(area, 250);
-    const census = censusOf(shares, await meshes.rows(shares.map((s) => s.code)));
     // 到達圏の外接矩形を各辺 15% 広げた範囲に 200 地点を置く
     const points = area.coordinates.flat(2);
     const [x0, x1] = [Math.min(...points.map((p) => p[0])), Math.max(...points.map((p) => p[0]))];
@@ -59,13 +54,11 @@ for (const site of sites) {
       mode,
       minutes,
       area,
-      shares,
-      census,
       sources,
       minutesTo: m.minutes.map((row) => row[0]),
-      versions: { routes: loaded.version, area_profile: meshes.version },
+      versions: { routes: loaded.version },
     });
-    console.error(site.name, mode, minutes, census.population);
+    console.error(site.name, mode, minutes);
   }
 }
 await writeFile(outPath, JSON.stringify(out));

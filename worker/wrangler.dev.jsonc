@@ -12,6 +12,5 @@
   "workers_dev": true,
   "vars": {
     "DATASET": "queria/routes",
-    "STATS_DATASET": "queria/area_profile",
   },
 }
