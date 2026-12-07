@@ -10,7 +10,9 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "check": "oxlint && oxfmt --check .",
-    "fix": "oxlint --fix && oxfmt ."
+    "fix": "oxlint --fix && oxfmt .",
+    "build:container": "esbuild src/server.ts --bundle --platform=node --format=esm --target=node22 --alias:@queria-io/routes=../js/src/index.ts --outfile=container/server.mjs --log-level=warning",
+    "container": "pnpm build:container && node container/server.mjs"
   },
   "dependencies": {
     "@hono/zod-openapi": "^1.6.3",
@@ -22,6 +24,8 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261014.1",
+    "@hono/node-server": "^2.1.11",
+    "esbuild": "^0.28.2",
     "oxfmt": "^0.73.0",
     "oxlint": "^1.76.0",
     "tsx": "^4.23.15",
