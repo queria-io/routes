@@ -22,7 +22,7 @@ const east = (m: number) => ({
 /** Containers に回した呼び出しを覚え、そのまま 200 で返す */
 const setup = (tier: "free" | "pro") => {
   const forwarded: { url: string; body: unknown }[] = [];
-  const app = makeApp(load, undefined, {
+  const app = makeApp(load, {
     ...WORKER,
     forward: async (_env, request) => {
       forwarded.push({
@@ -33,7 +33,7 @@ const setup = (tier: "free" | "pro") => {
     },
   });
   const KEYS = { check: async () => ({ ok: true as const, tier }) };
-  const env = { DATASET: "queria/routes", STATS_DATASET: "queria/area_profile", KEYS };
+  const env = { DATASET: "queria/routes", KEYS };
   const post = (path: string, body: unknown) =>
     app.request(
       path,
