@@ -9,7 +9,7 @@
     "cloudflare-workers"
   ],
   "homepage": "https://github.com/queria-io/routes#readme",
-  "license": "MIT",
+  "license": "FSL-1.1-MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/queria-io/routes.git",
