@@ -1,4 +1,4 @@
-import { open, openParquet, readRows, type Store, tableFiles } from "@queria-io/fdl-js";
+import { open, openParquet, readRows, type Store, tableFiles } from "@queria-io/fdl";
 import type { Source } from "pmtiles";
 import { type Network, type NetworkOptions, pmtilesNetworks } from "./source.js";
 
