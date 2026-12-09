@@ -96,6 +96,72 @@ export const datasetStore = (dataset: string, { bucket, ...http }: DataOptions):
     : httpStore(`https://data.queria.io/datasets/${dataset}/`, http);
 
 /**
+ * 書いたあとは変わらないオブジェクトか。データファイル (Parquet)・アセット・バージョンのファイルは、別のキーに
+ * 置かれる。refs・HEAD・fdl.json・expired.json は変わる
+ */
+export const immutable = (key: string): boolean =>
+  key.endsWith(".parquet") ||
+  key.startsWith("assets/") ||
+  (key.startsWith("versions/") && !key.endsWith("/expired.json"));
+
+/** 変わらないオブジェクトを拠点に置く期間。data.queria.io と同じ 1 日 (凍結・非公開化が届くまでの上限) */
+const IMMUTABLE_TTL = 86_400;
+/**
+ * 変わるオブジェクト (refs など) を拠点に置く期間。data-gateway の判定のキャッシュと同じ 60 秒。
+ * 経路タイルを作り直して main が進んでから読む先が切り替わるまで、最大でこれだけ遅れる
+ */
+const MUTABLE_TTL = 60;
+/** 無いオブジェクトも置く (expired.json はふつう無い)。置いた印のヘッダー */
+const MISSING = "x-fdl-missing";
+
+/**
+ * data.queria.io から読んだ refs・バージョンのファイル・Parquet の範囲を拠点の Cache API に置いて読む。
+ * isolate をまたいで残るので、冷えた isolate でも data.queria.io まで取りに行かずに済む。
+ * キャッシュは読みを省くだけで、match に失敗したら store から読み、put の失敗は無視する
+ */
+export const cachedStore = (store: Store, cache: RangeCache, base: string): Store => {
+  const url = (kind: string, key: string, suffix = "") =>
+    `${base}${kind}/${encodeURI(key)}${suffix}`;
+  const match = (at: string) => cache.match(at).catch(() => undefined);
+  const put = (at: string, ttl: number, body: string | ArrayBuffer | null) =>
+    cache
+      .put(
+        at,
+        new Response(body ?? "", {
+          headers: {
+            "cache-control": `public, max-age=${ttl}`,
+            ...(body === null ? { [MISSING]: "1" } : {}),
+          },
+        }),
+      )
+      .catch(() => {});
+  return {
+    text: async (key) => {
+      const at = url("text", key);
+      const hit = await match(at);
+      if (hit) return hit.headers.has(MISSING) ? null : hit.text();
+      const text = await store.text(key);
+      // 変わらないオブジェクトが無いのは、まだ書かれていないか読み違い。置かずに次も読みに行く
+      if (immutable(key)) {
+        if (text !== null) await put(at, IMMUTABLE_TTL, text);
+      } else await put(at, MUTABLE_TTL, text);
+      return text;
+    },
+    size: (key) => store.size(key),
+    // アセットの PMTiles は assetSource が範囲ごとに置くので、ここでは Parquet の範囲だけを置く
+    range: async (key, offset, length) => {
+      if (!key.endsWith(".parquet")) return store.range(key, offset, length);
+      const at = url("range", key, `?offset=${offset}&length=${length}`);
+      const hit = await match(at);
+      if (hit) return hit.arrayBuffer();
+      const bytes = await store.range(key, offset, length);
+      await put(at, IMMUTABLE_TTL, bytes);
+      return bytes;
+    },
+  };
+};
+
+/**
  * データセット (handle/name) の main を開き、移動手段の道路網を返す関数を作る。開いたバージョンと
  * アーカイブの一覧は覚えておき、waitUntil で refs を読み直す
  */
@@ -103,7 +169,11 @@ export const fromDataset = (
   dataset: string,
   options: DataOptions & { cache?: RangeCache } = {},
 ): ((waitUntil?: (p: Promise<unknown>) => void) => Promise<Loaded>) => {
-  const store = datasetStore(dataset, options);
+  const remote = datasetStore(dataset, options);
+  // refs・バージョンのファイル・main.tiles を拠点に置く (冷えた isolate で data.queria.io への往復を順に待たない)
+  const store = options.cache
+    ? cachedStore(remote, options.cache, `https://routes.invalid/object/${encodeURI(dataset)}/`)
+    : remote;
   const main: Ref = openRef(store, "refs/heads/main");
   let last: { id: string; loaded: Promise<Loaded> } | undefined;
   return async (waitUntil) => {
