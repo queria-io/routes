@@ -23,4 +23,20 @@
   // 長い計算の Containers (LongRoutes) はやめた。名前空間を消す
   "exports": { "LongRoutes": { "type": "durable-object", "state": "deleted" } },
   "observability": { "enabled": true, "head_sampling_rate": 1, "issues": { "enabled": true } },
+  // stg (routes.stg.queria.io、Cloudflare Access の内側)。キーの照合は queria-api-keys-stg。
+  // データは本番と同じ data.queria.io の公開データセットを読むだけ (stg のバケットに経路タイルは無い)。
+  // named env はバインディングを継承しないので全部書き直す。workers.dev は Access を通らないので出さない
+  "env": {
+    "stg": {
+      "name": "queria-routes-stg",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{ "pattern": "routes.stg.queria.io", "custom_domain": true }],
+      "vars": { "DATASET": "queria/routes" },
+      "services": [
+        { "binding": "DATA_GATEWAY", "service": "queria-data-gateway", "entrypoint": "Internal" },
+        { "binding": "KEYS", "service": "queria-api-keys-stg" },
+      ],
+    },
+  },
 }
