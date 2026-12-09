@@ -223,6 +223,12 @@ uv run python -m routing_build.build edges.parquet nodes.parquet OUT_DIR
 
 OpenStreetMap から作った経路タイルは ODbL のデータベースです。配布するときは © OpenStreetMap contributors を表示してください。
 
+## デプロイ
+
+Cloudflare の Workers Builds が、`production` ブランチへの push で本番（`queria-routes`、https://routes.queria.io）に、`main` への push で stg（`queria-routes-stg`、https://routes-stg.queria.io）にデプロイします。main に入った変更は、main → production の PR を「Create a merge commit」でマージすると本番に出ます。
+
+stg は Cloudflare Access の内側にあり、API キーを stg の Queria で照合します。データは本番と同じ data.queria.io の公開データセットを読みます。手でデプロイするときは`worker/` で `pnpm run deploy`（本番）か `pnpm run deploy:stg`（stg）を実行します。
+
 ## リリース
 
 `js/` を変える PR が main にマージされると、`.github/workflows/release.yml` が Conventional Commits からバージョンを決め（fix はパッチ、feat と破壊的変更はマイナー）、タグと GitHub Release を作って npm に stage します。公開はメンテナーが npmjs.com（または `npm stage approve`）で 2FA で承認したときに行われます。`js/package.json` の version は手で書き換えません。
