@@ -34,7 +34,7 @@ contributors:
 spatial_coverage: [JP]
 update_frequency: monthly
 schemas:
-  - name: main
+  - name: tilesets
     title: 経路タイル
 
 synonyms: [到達圏, 等時線, isochrone, 道路ネットワーク, 経路探索]
