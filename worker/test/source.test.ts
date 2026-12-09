@@ -1,6 +1,12 @@
 import type { Store } from "@queria-io/fdl-js";
 import { describe, expect, it } from "vitest";
-import { assetSource, dataOptionsOf, datasetStore, type RangeCache } from "../src/source";
+import {
+  assetSource,
+  cachedStore,
+  dataOptionsOf,
+  datasetStore,
+  type RangeCache,
+} from "../src/source";
 
 const bytes = new Uint8Array(Array.from({ length: 100 }, (_, i) => i)).buffer;
 
@@ -87,5 +93,61 @@ describe("datasetStore", () => {
       "01a22a7f",
     );
     expect(keys).toEqual(["datasets/queria/routes/refs/heads/main"]);
+  });
+});
+
+describe("cachedStore", () => {
+  /** 読んだキーを数える store と、ヘッダーも残す Cache API の偽物 */
+  const setup = (objects: Record<string, string>) => {
+    const reads: string[] = [];
+    const store: Store = {
+      text: async (key) => (reads.push(key), objects[key] ?? null),
+      size: async () => null,
+      range: async (key, offset) => (
+        reads.push(`${key}@${offset}`),
+        bytes.slice(offset, offset + 2)
+      ),
+    };
+    const kept = new Map<string, Response>();
+    const cache: RangeCache = {
+      match: async (url) => kept.get(String(url))?.clone(),
+      put: async (url, res) => void kept.set(String(url), res),
+    };
+    return { reads, kept, s: cachedStore(store, cache, "https://t.invalid/") };
+  };
+
+  it("refs は 60 秒、バージョンのファイルは 1 日置き、2 回目からは読まない", async () => {
+    const { reads, kept, s } = setup({ "refs/heads/main": "v1", "versions/v1/tables.json": "{}" });
+    for (let i = 0; i < 2; i++) {
+      expect(await s.text("refs/heads/main")).toBe("v1");
+      expect(await s.text("versions/v1/tables.json")).toBe("{}");
+    }
+    expect(reads).toEqual(["refs/heads/main", "versions/v1/tables.json"]);
+    const ttl = (key: string) =>
+      kept.get(`https://t.invalid/text/${key}`)?.headers.get("cache-control");
+    expect(ttl("refs/heads/main")).toBe("public, max-age=60");
+    expect(ttl("versions/v1/tables.json")).toBe("public, max-age=86400");
+  });
+
+  it("無い expired.json は無いまま置き、無いバージョンのファイルは置かない", async () => {
+    const { reads, s } = setup({});
+    for (let i = 0; i < 2; i++) {
+      expect(await s.text("versions/v1/expired.json")).toBeNull();
+      expect(await s.text("versions/v1/version.json")).toBeNull();
+    }
+    expect(reads).toEqual([
+      "versions/v1/expired.json",
+      "versions/v1/version.json",
+      "versions/v1/version.json",
+    ]);
+  });
+
+  it("Parquet の範囲は置き、アセットの範囲は assetSource に任せる", async () => {
+    const { reads, s } = setup({});
+    for (let i = 0; i < 2; i++) {
+      await s.range("data/t.parquet", 4, 2);
+      await s.range("assets/ab", 4, 2);
+    }
+    expect(reads).toEqual(["data/t.parquet@4", "assets/ab@4", "assets/ab@4"]);
   });
 });
