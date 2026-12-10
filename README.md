@@ -18,10 +18,10 @@ const network = pmtilesNetwork((name) => `https://example.com/tiles/${name}.pmti
 const area = await isochrone(network, { center: { lng: 139.3943, lat: 35.6795 }, minutes: 10 });
 ```
 
-Queria のデータセット `routes` の経路タイルは、名前（`main.tiles` の `name`）でアセットを取得して読めます。
+Queria のデータセット `routes` の経路タイルは、名前（`tilesets.tilesets` の `name`）でアセットを取得して読めます。
 
 ```ts
-import { httpStore } from "@queria-io/fdl-js";
+import { httpStore } from "@queria-io/fdl";
 import { datasetNetworks, isochrone } from "@queria-io/routes";
 
 const networks = datasetNetworks(httpStore("https://data.queria.io/datasets/queria/routes/"));
@@ -83,7 +83,7 @@ const { legs } = await route(network, {
 curl "https://routes.queria.io/v1/isochrone?lng=139.3943&lat=35.6795&minutes=10&mode=walk&key=qa_..."
 ```
 
-応答は GeoJSON の Feature で、`geometry` が到達圏の MultiPolygon、`properties` が条件、`source` が経路タイルのバージョンと出典です。仕様は `/docs` と `/openapi.json` にあります。経路タイルは Queria の `routes` データセットの `main.tiles` が指すアセットを読みます。
+応答は GeoJSON の Feature で、`geometry` が到達圏の MultiPolygon、`properties` が条件、`source` が経路タイルのバージョンと出典です。仕様は `/docs` と `/openapi.json` にあります。経路タイルは Queria の `routes` データセットの `tilesets.tilesets` が指すアセットを読みます。
 
 到達圏や円の中の人口・世帯・施設と、人口などが目標に届く範囲（限界値商圏）は、analytics.queria.io（[queria-io/analytics](https://github.com/queria-io/analytics)）の `/v1/stats`・`/v1/threshold` が返します。到達圏の応答の `geometry` を、そのまま `POST /v1/stats` の `area` に渡せます。
 
@@ -149,7 +149,7 @@ routes.queria.io が受けるのは Workers の上限（到達圏は車 60 分�
 
 ## データセット
 
-`main.py` が OpenStreetMap の日本の抽出（Geofabrik の `japan-latest.osm.pbf`）を取得し、`routing_build.osm` で道路の区間と節点を作ります。節点には Queria のデータセット `elevation`（国土地理院の標高タイル DEM10B）から、節点を含む 10m のマスの標高を付けます（`routing_build.elevation`。2GB ずつのファイルを 1 つずつ取得し、使い終わったら消します）。`routing_build.build` で経路タイルを作って `data/assets/<sha256>` に置き、dbt で一覧のテーブル `main.tiles` を作ります。
+`main.py` が OpenStreetMap の日本の抽出（Geofabrik の `japan-latest.osm.pbf`）を取得し、`routing_build.osm` で道路の区間と節点を作ります。節点には Queria のデータセット `elevation`（国土地理院の標高タイル DEM10B）から、節点を含む 10m のマスの標高を付けます（`routing_build.elevation`。2GB ずつのファイルを 1 つずつ取得し、使い終わったら消します）。`routing_build.build` で経路タイルを作って `data/assets/<sha256>` に置き、dbt で一覧のテーブル `tilesets.tilesets` を作ります。
 
 移動手段ごとの所要時間は次のとおりです。
 

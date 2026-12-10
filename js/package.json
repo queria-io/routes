@@ -32,12 +32,12 @@
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
-    "prepack": "pnpm build && cp ../README.md ../LICENSE .",
+    "prepack": "pnpm build && cp ../README.md ../LICENSE.md .",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@queria-io/fdl-js": "^0.20.1",
+    "@queria-io/fdl": "^0.22.1",
     "pmtiles": "^4.5.0"
   },
   "devDependencies": {

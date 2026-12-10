@@ -7,7 +7,7 @@ __pycache__/
 js/dist/
 # Copied from the repository root by prepack
 js/README.md
-js/LICENSE
+js/LICENSE.md
 
 # データセットのビルド
 data/
