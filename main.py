@@ -3,7 +3,7 @@
 1. OpenStreetMap の日本の抽出 (.osm.pbf) を取得する。OSM_PBF に手元のファイルを渡すと取得しない
 2. 道路の区間と節点 (routing_build.osm) を作り、節点に Queria の elevation データセットの標高を付ける
    (routing_build.elevation)。経路タイル (routing_build.build) を作り、data/assets/<sha256> に置く
-3. dbt でファイルの一覧 (main.tiles) を作る
+3. dbt でファイルの一覧 (tilesets.tilesets) を作る
 """
 
 import csv

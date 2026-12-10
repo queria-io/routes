@@ -3,7 +3,7 @@ import type { Source } from "pmtiles";
 import { type Network, type NetworkOptions, pmtilesNetworks } from "./source.js";
 
 /** The table of a routing dataset that lists its archives (name, sha256 of the asset) */
-export const TILES_TABLE = "main.tiles";
+export const TILES_TABLE = "tilesets.tilesets";
 
 /**
  * The archives of a routing dataset published with FDL: archive name (`nodes`, `walk`...) to the
