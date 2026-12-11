@@ -18,10 +18,10 @@ const network = pmtilesNetwork((name) => `https://example.com/tiles/${name}.pmti
 const area = await isochrone(network, { center: { lng: 139.3943, lat: 35.6795 }, minutes: 10 });
 ```
 
-Queria のデータセット `routes` の経路タイルは、名前（`main.tiles` の `name`）からアセットを引いて読めます。
+Queria のデータセット `routes` の経路タイルは、名前（`tilesets.tilesets` の `name`）でアセットを取得して読めます。
 
 ```ts
-import { httpStore } from "@queria-io/fdl-js";
+import { httpStore } from "@queria-io/fdl";
 import { datasetNetworks, isochrone } from "@queria-io/routes";
 
 const networks = datasetNetworks(httpStore("https://data.queria.io/datasets/queria/routes/"));
@@ -29,15 +29,15 @@ const walk = await networks("walk");
 const car = await networks("car");
 ```
 
-`datasetNetworks` はバージョンと一覧の表を 1 度だけ読み、節点のタイルを移動手段のあいだで共有します。読んだタイルはアーカイブごとに最大 512 個（`CACHED_TILES`、引数 `options.size` で変更できます。`options.maxBytes` でバイト数の上限も置けます）まで持ち、超えると最後に使ってから最も時間の経ったものを捨てます。読めなかったタイルは持たず、次の呼び出しで読み直します。`options.direction`（`"out"` か `"in"`）を渡すと、その向きの辺だけを持ちます。車のように一方通行のある移動手段ではメモリが半分になります。探索はその向きにしかできませんが、地点を道に寄せるのはどちらの向きでもできます。到達圏は `direction` と同じ向き、`route` は `"out"`、`matrix` は出発地と目的地の少ない側から探すので、出発地が少なければ `"out"`、目的地が少なければ `"in"` です。
+`datasetNetworks` はバージョンと一覧のテーブルを 1 度だけ読み、節点のタイルを移動手段のあいだで共有します。読んだタイルはアーカイブごとに最大 512 個（`CACHED_TILES`、引数 `options.size` で変更できます。`options.maxBytes` でバイト数の上限も置けます）まで持ち、超えると最後に使ってから最も時間の経ったものを捨てます。読めなかったタイルは持たず、次の呼び出しで読み直します。`options.direction`（`"out"` か `"in"`）を渡すと、その向きの辺だけを持ちます。車のように一方通行のある移動手段ではメモリが半分になります。探索はその向きにしかできませんが、地点を道に寄せるのはどちらの向きでもできます。到達圏は `direction` と同じ向き、`route` は `"out"`、`matrix` は出発地と目的地の少ない側から探すので、出発地が少なければ `"out"`、目的地が少なければ `"in"` です。
 
-`area` は到達圏の GeoJSON の MultiPolygon（外周は反時計回り、穴は時計回り）です。既定では中心に `minutes` 分以内で着ける範囲（`direction: "in"`）を返し、`direction: "out"` で中心から `minutes` 分以内に行ける範囲を返します。輪郭は `spacing`（既定 30m）間隔の格子から引き、道から `offRoad`（既定 60m）までを徒歩で着ける範囲に含めます。輪郭を引くときは、探索で読んだタイルを手放してから 1 枚ずつ置き場に読み直すので、置き場に `maxBytes` を置くと計算中のメモリを抑えられます。
+`area` は到達圏の GeoJSON の MultiPolygon（外周は反時計回り、穴は時計回り）です。既定では中心に `minutes` 分以内で着ける範囲（`direction: "in"`）を返し、`direction: "out"` で中心から `minutes` 分以内に行ける範囲を返します。輪郭は `spacing`（既定 30m）間隔の格子から引き、道から `offRoad`（既定 60m）までを徒歩で着ける範囲に含めます。輪郭を計算するときは、探索で読んだタイルを解放してから 1 枚ずつ置き場に読み直すので、置き場に `maxBytes` を置くと計算中のメモリを抑えられます。
 
 `polygonCells(area, deg)` は、`deg` 度四方のマスのうち中心が範囲に入るものを `[floor(lng / deg), floor(lat / deg)]` の組で返します。店などの地点を範囲と突き合わせるときに、マスの番号の比較で済みます。
 
-`isochroneLevels(network, options)` は `options.minutes` 分まで 1 回探索し、それ以下の分数の到達圏を引く関数を返します。分数を変えて何度も輪郭を引くとき（人口が目標に届く分数を探すなど）に、探索をやり直さずに済みます。格子は長い方の探索で届いた道の上に置くので、同じ分数の `isochrone` と輪郭が格子の間隔ほどずれることがあります。
+`isochroneLevels(network, options)` は `options.minutes` 分まで 1 回探索し、それ以下の分数の到達圏を計算する関数を返します。分数を変えて何度も輪郭を計算するとき（人口が目標に届く分数を探すなど）に、探索をやり直さずに済みます。格子は長い方の探索で届いた道の上に置くので、同じ分数の `isochrone` と輪郭が格子の間隔ほどずれることがあります。
 
-`meshShares(area, 250)` は、範囲が重なる地域メッシュ（JIS X 0410、1km・500m・250m・125m）のコードと、メッシュのうち範囲が覆う面積の割合（0〜1）を返します。メッシュごとの統計に割合を掛けて足すと、範囲の値になります（メッシュの中では一様に分布すると仮定します）。到達圏のほか、円や手で描いた範囲にも使えます。
+`meshShares(area, 250)` は、範囲が重なる地域メッシュ（JIS X 0410、1km・500m・250m・125m）のコードと、メッシュのうち範囲が覆う面積の割合（0〜1）を返します。メッシュごとの統計に割合を掛けて合計すると、範囲の値になります（メッシュの中では一様に分布すると仮定します）。到達圏のほか、円や手で描いた範囲にも使えます。
 
 ```ts
 import { meshShares } from "@queria-io/routes";
@@ -59,7 +59,7 @@ const { minutes } = await matrix(network, {
 // minutes[i][j]: sources[i] から targets[j] までの分、distances[i][j]: その道のりの長さ (m)。maxMinutes までに着かない組は null
 ```
 
-地点は到達圏と同じく最も近い道に寄せます。探索は出発地と目的地の少ない側の地点ごとに 1 回ずつ行い（出発地からは `out`、目的地へは `in`）、反対側の地点がすべて決まったところで止めます。2 つの地点が同じ道の上にあるときは、その道に沿った時間も比べます。
+地点は到達圏と同じく最も近い道に寄せます。探索は出発地と目的地の少ない側の地点ごとに 1 回ずつ行い（出発地からは `out`、目的地へは `in`）、反対側の地点がすべて決まったところで止めます。2 つの地点が同じ道の上にあるときは、その道に沿った時間も比較します。
 
 `route` は、出発地から経由地を順に通って目的地までの、最も早く着く道のりを返します。
 
@@ -73,7 +73,7 @@ const { legs } = await route(network, {
 // legs[i]: points[i] から points[i + 1] までの minutes・distance（m）・coordinates。maxMinutes までに着かない区間は undefined
 ```
 
-区間ごとに出発地から 1 回探索し、目的地に着いたところで止めて、たどった節点をつないで線にします。地点の寄せ方と速さは `matrix` と同じなので、同じ 2 地点なら `minutes` も同じです。距離は線の長さを球面で測ります。
+区間ごとに出発地から 1 回探索し、目的地に着いたところで止めて、たどった節点を結んで線にします。地点の寄せ方と速さは `matrix` と同じなので、同じ 2 地点なら `minutes` も同じです。距離は線の長さを球面で測ります。
 
 ## API
 
@@ -83,7 +83,7 @@ const { legs } = await route(network, {
 curl "https://routes.queria.io/v1/isochrone?lng=139.3943&lat=35.6795&minutes=10&mode=walk&key=qa_..."
 ```
 
-応答は GeoJSON の Feature で、`geometry` が到達圏の MultiPolygon、`properties` が条件、`source` が経路タイルのバージョンと出典です。仕様は `/docs` と `/openapi.json` にあります。経路タイルは Queria の `routes` データセットの `main.tiles` が指すアセットを読みます。
+応答は GeoJSON の Feature で、`geometry` が到達圏の MultiPolygon、`properties` が条件、`source` が経路タイルのバージョンと出典です。仕様は `/docs` と `/openapi.json` にあります。経路タイルは Queria の `routes` データセットの `tilesets.tilesets` が指すアセットを読みます。
 
 到達圏や円の中の人口・世帯・施設と、人口などが目標に届く範囲（限界値商圏）は、analytics.queria.io（[queria-io/analytics](https://github.com/queria-io/analytics)）の `/v1/stats`・`/v1/threshold` が返します。到達圏の応答の `geometry` を、そのまま `POST /v1/stats` の `area` に渡せます。
 
@@ -118,7 +118,7 @@ curl -X POST "https://routes.queria.io/v1/route?key=qa_..." -H "Content-Type: ap
 
 - 探索する向きの辺だけを読む（`NetworkOptions.direction`）。車では辺のメモリが半分になる
 - 到達した分を単精度で持つ
-- 輪郭を引くときは、探索で読んだタイルを手放し、タイルを 1 枚ずつ読み直す。経路タイルの置き場が持つ量は、アーカイブごとに 8MB まで（`NetworkOptions.maxBytes`）。Worker では読み直しは拠点のキャッシュから読む
+- 輪郭を計算するときは、探索で読んだタイルを解放し、タイルを 1 枚ずつ読み直す。経路タイルの置き場が持つ量は、アーカイブごとに 8MB まで（`NetworkOptions.maxBytes`）。Worker では読み直しは拠点のキャッシュから読む
 
 3 つを入れる前は、車 60 分で 100〜113MB でした。Workers の isolate のメモリ（128MB）のうち計算に使う 96MB に収まらなかったので、車は 30 分までにしていました。isolate の中で同時に流す計算は、上の値に（分数 ÷ 上限）² を掛けた見積もりの合計を 96MB までにし、入らない計算は前の計算が終わるまで待ちます。
 
@@ -142,14 +142,14 @@ routes.queria.io が受けるのは Workers の上限（到達圏は車 60 分�
 
 ## 計算方法
 
-1. 中心から最も近い道に中心を寄せ、その道の途中から所要時間を数えます。30 個の節点まで行けない孤立した道は使わず、次に近い道を使います。1km 以内に道が無い地点は寄せません
+1. 中心から最も近い道に中心を寄せ、その道の途中から所要時間を計算します。30 個の節点まで行けない孤立した道は使わず、次に近い道を使います。1km 以内に道が無い地点は寄せません
 2. ダイクストラ法で探索します。隣のタイルの節点に着いたときに、そのタイルを読みます
-3. 時間内に着いた道（時間切れの道は着ける位置まで）に沿って所要時間を格子の点に置き、道から `offRoad` までは徒歩（分速 80m）の時間を足して隣の点へ広げます
+3. 時間内に着いた道（時間切れの道は着ける位置まで）に沿って所要時間を格子の点に置き、道から `offRoad` までは徒歩（分速 80m）の時間を加算して隣の点へ広げます
 4. 格子の点の時間から、マーチングスクエア法で `minutes` 分の輪郭を引きます。輪郭は点のあいだの時間を線形に補間した位置に置き、格子の間隔の 1/10 より細かい凹凸は Douglas–Peucker 法で間引きます
 
 ## データセット
 
-`main.py` が OpenStreetMap の日本の抽出（Geofabrik の `japan-latest.osm.pbf`）を取得し、`routing_build.osm` で道路の区間と節点を作ります。節点には Queria のデータセット `elevation`（国土地理院の標高タイル DEM10B）から、節点を含む 10m のマスの標高を付けます（`routing_build.elevation`。2GB ずつのファイルを 1 つずつ取得し、使い終わったら消します）。`routing_build.build` で経路タイルを作って `data/assets/<sha256>` に置き、dbt で一覧の表 `main.tiles` を作ります。
+`main.py` が OpenStreetMap の日本の抽出（Geofabrik の `japan-latest.osm.pbf`）を取得し、`routing_build.osm` で道路の区間と節点を作ります。節点には Queria のデータセット `elevation`（国土地理院の標高タイル DEM10B）から、節点を含む 10m のマスの標高を付けます（`routing_build.elevation`。2GB ずつのファイルを 1 つずつ取得し、使い終わったら消します）。`routing_build.build` で経路タイルを作って `data/assets/<sha256>` に置き、dbt で一覧のテーブル `tilesets.tilesets` を作ります。
 
 移動手段ごとの所要時間は次のとおりです。
 
@@ -195,7 +195,7 @@ pnpm self-host
 
 - `pnpm mirror` は [`fdl mirror`](https://fdl.queria.io/reference/cli#fdl-mirror) で、経路タイル（`queria/routes`）の今のバージョンを `s3://routes-data/datasets/<データセット>/` にコピーします。data.queria.io への要求は 1 分に 200 回までに間引くので、トークンなしの上限（IP アドレスごとに 1 分 300 回）の中でコピーできます。バケット名を変えるときは `R2_BUCKET` に入れ、`wrangler.self-host.jsonc` の `bucket_name` も合わせます
 - Queria のデータは更新されます。最新のデータにするのは必要なときだけで構いません。そのときは `pnpm mirror` をもう一度実行します。コピー済みのファイルは飛ばすので、新しいファイルだけをコピーします。`pnpm mirror --prune` で、今のバージョンが使わない古いファイルをバケットから消せます
-- データの更新を引き受ける代わりに、API の呼び出しに Queria への依存も料金もありません
+- データの更新は自分で行います。その代わり、API の呼び出しに Queria への依存も料金もありません
 - API キーの照合と回数の上限は付けていません。外に公開するときは、Cloudflare の WAF のレート制限などで上限をかけます
 - 入力の座標は Queria に送られません。API の呼び出しで Queria に届く通信はありません
 

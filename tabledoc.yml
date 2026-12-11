@@ -1,10 +1,17 @@
 $schema: https://tabledoc.queria.io/schemas/dataset/v1.json
 name: routes
-title: 経路タイル
-description: |-
-  日本の道路網を地図タイルに分けた経路タイル（PMTiles）です。徒歩・車で、ある地点から何分で行けるか（到達圏）を、ブラウザやサーバーレス環境で計算するために使います。毎月、OpenStreetMap の日本の抽出から作り直しています。
+title:
+  ja: 経路タイル
+  en: Routing tiles
+description:
+  ja: |-
+    日本の道路網を地図タイルに分けた経路タイル（PMTiles）です。徒歩・車で、ある地点から何分で行けるか（到達圏）を、ブラウザやサーバーレス環境で計算するために使います。毎月、OpenStreetMap の日本の抽出から作り直しています。
 
-  出典：© OpenStreetMap contributors（ODbL 1.0）、国土地理院（標高タイル）。Queria が加工したものです。
+    出典：© OpenStreetMap contributors（ODbL 1.0）、国土地理院（標高タイル）。Queria が加工したものです。
+  en: |-
+    Routing tiles (PMTiles) that divide Japan's road network into map tiles. They are used to calculate, in a browser or a serverless environment, how far you can travel on foot or by car from a point within a given time (isochrones). The dataset is rebuilt every month from the Japan extract of OpenStreetMap.
+
+    Source: © OpenStreetMap contributors (ODbL 1.0), Geospatial Information Authority of Japan (elevation tiles). Processed by Queria.
 topics:
   - 道路網
   - 到達圏
@@ -34,7 +41,7 @@ contributors:
 spatial_coverage: [JP]
 update_frequency: monthly
 schemas:
-  - name: main
+  - name: tilesets
     title: 経路タイル
 
 synonyms: [到達圏, 等時線, isochrone, 道路ネットワーク, 経路探索]

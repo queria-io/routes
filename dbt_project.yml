@@ -10,10 +10,13 @@ clean-targets:
   - "target"
   - "dbt_packages"
 
+vars:
+  public_names: true
+
 models:
   routes:
     +database: routes
-    main:
+    tilesets:
       raw:
         +materialized: ephemeral
       stg:
