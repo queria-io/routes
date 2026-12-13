@@ -30,7 +30,7 @@ const json = async (res: Response): Promise<Body> => (await res.json()) as Body;
 describe("GET /v1/isochrone", () => {
   it("scales the walk by walk_speed, and limits minutes by the distance", async () => {
     const res = await get(
-      `lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=10&walk_speed=40&slope=false`,
+      `latitude=${ORIGIN.lat}&longitude=${ORIGIN.lng}&minutes=10&walk_speed=40&slope=false`,
     );
     const body = await json(res);
     // 分速 40m の 10 分は分速 80m の 5 分と同じ東西 400m ずつ
@@ -39,13 +39,15 @@ describe("GET /v1/isochrone", () => {
     expect(Math.max(...xs) - Math.min(...xs)).toBeLessThan(0.011);
     expect(body.properties).toMatchObject({ slope: false, walk_speed: 40 });
 
-    const fast = await get(`lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=45&walk_speed=120`);
+    const fast = await get(
+      `latitude=${ORIGIN.lat}&longitude=${ORIGIN.lng}&minutes=45&walk_speed=120`,
+    );
     expect(fast.status).toBe(400);
-    expect((await json(fast)).error.message).toContain("40 分まで");
+    expect((await json(fast)).error.message).toContain("at most 40 minutes");
   });
 
   it("returns the area as a GeoJSON feature with its source", async () => {
-    const res = await get(`lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=5`);
+    const res = await get(`latitude=${ORIGIN.lat}&longitude=${ORIGIN.lng}&minutes=5`);
     const body = await json(res);
 
     expect(res.status).toBe(200);
@@ -62,7 +64,7 @@ describe("GET /v1/isochrone", () => {
     expect(body.source).toEqual({
       dataset: "queria/routes",
       version: "routes-20261202-abcdef12",
-      attribution: ["© OpenStreetMap contributors", "出典: 国土地理院 (標高タイル)"],
+      attribution: "© OpenStreetMap contributors / 出典: 国土地理院 (標高タイル)",
     });
     // 5 分で東西に 400m ずつ。0.001 度 (約 90m) のマスで 9〜10 マス
     const xs = body.geometry.coordinates[0][0].map(([x]) => x);
@@ -71,7 +73,7 @@ describe("GET /v1/isochrone", () => {
   });
 
   it("returns an empty area where there is no road", async () => {
-    const res = await get("lng=140.5&lat=36.5&minutes=10");
+    const res = await get("latitude=36.5&longitude=140.5&minutes=10");
     const body = await json(res);
 
     expect(res.status).toBe(200);
@@ -79,31 +81,31 @@ describe("GET /v1/isochrone", () => {
   });
 
   it("refuses more minutes than the mode allows", async () => {
-    const res = await get(`lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=61&mode=car`);
+    const res = await get(`latitude=${ORIGIN.lat}&longitude=${ORIGIN.lng}&minutes=61&mode=car`);
 
     expect(res.status).toBe(400);
     expect((await json(res)).error.code).toBe("invalid_request");
   });
 
   it("refuses an unknown mode and a point outside Japan", async () => {
-    expect((await get(`lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=5&mode=train`)).status).toBe(
-      400,
-    );
-    expect((await get(`lng=0&lat=0&minutes=5`)).status).toBe(400);
+    expect(
+      (await get(`latitude=${ORIGIN.lat}&longitude=${ORIGIN.lng}&minutes=5&mode=train`)).status,
+    ).toBe(400);
+    expect((await get(`latitude=0&longitude=0&minutes=5`)).status).toBe(400);
   });
 
-  it("answers 502 when the tiles cannot be read", async () => {
+  it("answers 500 when the tiles cannot be read", async () => {
     const broken = makeApp(async () => Promise.reject(new Error("down")));
     const res = await broken.request(
-      `/v1/isochrone?lng=${ORIGIN.lng}&lat=${ORIGIN.lat}&minutes=5`,
+      `/v1/isochrone?latitude=${ORIGIN.lat}&longitude=${ORIGIN.lng}&minutes=5`,
       {},
       env,
     );
 
-    expect(res.status).toBe(502);
+    expect(res.status).toBe(500);
     expect((await json(res)).error).toEqual({
       code: "internal",
-      message: "経路タイルを読めません",
+      message: "Cannot read the data",
     });
   });
 
@@ -126,7 +128,7 @@ describe("GET /v1/isochrone", () => {
       }),
     };
     const res = await keyed.request(
-      `/v1/isochrone?lng=1&lat=1&minutes=1&key=qa_x`,
+      `/v1/isochrone?latitude=1&longitude=1&minutes=1&key=qa_x`,
       {},
       { ...env, KEYS },
     );
@@ -144,8 +146,8 @@ const post = (body: unknown, e: Record<string, unknown> = env) =>
   );
 /** ORIGIN から東に m メートルの地点 */
 const east = (m: number) => ({
-  lng: ORIGIN.lng + m / (111_320 * Math.cos((ORIGIN.lat * Math.PI) / 180)),
-  lat: ORIGIN.lat,
+  latitude: ORIGIN.lat,
+  longitude: ORIGIN.lng + m / (111_320 * Math.cos((ORIGIN.lat * Math.PI) / 180)),
 });
 
 type MatrixBody = {
@@ -153,7 +155,7 @@ type MatrixBody = {
   distance_m: (number | null)[][];
   slope?: boolean;
   walk_speed?: number;
-  sources: ({ lng: number; lat: number; snap_distance_m: number } | null)[];
+  sources: ({ latitude: number; longitude: number; snap_distance_m: number } | null)[];
   targets: unknown[];
   max_minutes: number;
   source: unknown;
@@ -219,7 +221,7 @@ describe("POST /v1/matrix", () => {
 
   it("leaves pairs beyond max_minutes and points away from roads empty", async () => {
     const res = await post({
-      sources: [east(0), { lng: 140.5, lat: 36.5 }],
+      sources: [east(0), { latitude: 36.5, longitude: 140.5 }],
       targets: [east(1500)],
       max_minutes: 10,
     });
@@ -280,15 +282,11 @@ describe("POST /v1/matrix", () => {
 });
 
 describe("other paths", () => {
-  it("answers 404 without checking the key", async () => {
-    let checked = false;
-    const KEYS = {
-      check: async () => ((checked = true), { ok: true as const, tier: "free" as const }),
-    };
-    const res = await app.request("/v1/isochrones", {}, { ...env, KEYS });
+  it("answers 404 in the shared shape", async () => {
+    const res = await app.request("/v1/isochrones", {}, env);
 
     expect(res.status).toBe(404);
-    expect(checked).toBe(false);
+    expect((await json(res)).error.code).toBe("not_found");
   });
 });
 
@@ -328,7 +326,7 @@ describe("POST /v1/route", () => {
   });
 
   it("answers 404 for a point away from roads and a leg beyond the limit", async () => {
-    const away = await postRoute({ points: [east(0), { lng: 140.5, lat: 36.5 }] });
+    const away = await postRoute({ points: [east(0), { latitude: 36.5, longitude: 140.5 }] });
     expect(away.status).toBe(404);
     expect(((await away.json()) as RouteBody).error.message).toMatch(/^points\[1\]/);
 
@@ -348,9 +346,7 @@ describe("POST /v1/route", () => {
       env,
     );
     expect(far.status).toBe(404);
-    expect(((await far.json()) as RouteBody).error.message).toMatch(
-      /^points\[0\] から points\[1\]/,
-    );
+    expect(((await far.json()) as RouteBody).error.message).toMatch(/^points\[0\] to points\[1\]/);
   });
 
   it("answers 405 for a method other than POST", async () => {

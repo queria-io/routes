@@ -13,7 +13,13 @@ const DATASET = bindings.text("queria/routes");
 // data.queria.io は同じゾーンの Worker route なので、fetch ではなくサービスバインディングで呼ぶ。
 // entrypoint の Internal は Queria の API の Worker 用の入口で、トークンなしで公開データを読める
 const DATA_GATEWAY = bindings.worker({ worker: "queria-data-gateway", exportName: "Internal" });
-const observability = { enabled: true, headSamplingRate: 1, issues: { enabled: true } };
+// 呼び出しのログ (URL に地点が入る) は残さない
+const observability = {
+  enabled: true,
+  headSamplingRate: 1,
+  logs: { invocationLogs: false },
+  issues: { enabled: true },
+};
 // 長い計算の Containers (LongRoutes) はやめた。本番の名前空間を消す (stg には作っていない)
 const deletedExports = { LongRoutes: exports.durableObject({ state: "deleted" }) };
 
@@ -79,7 +85,7 @@ export default defineConfig(({ mode }) => {
           env: {
             DATASET,
             DATA_GATEWAY,
-            // API キーの照合と回数の上限 (src/keys.ts)。queria.io の queria-api-keys
+            // API キーの照合と回数の上限 (@queria-io/api-kit)。queria.io の queria-api-keys
             KEYS: bindings.worker({ worker: "queria-api-keys" }),
           },
           exports: deletedExports,

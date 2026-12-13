@@ -3,33 +3,33 @@
 // 範囲の中の人口などの集計は analytics.queria.io (queria-io/analytics) が受ける。
 // 計算は @queria-io/routes で、ブラウザで計算するときと同じコード。この Worker は入口として、キーの照合と
 // 経路タイルの読み先だけを持つ。応答は Queria の API で共通の形 (snake_case・source・{"error":{"code","message"}})
-import { createRoute, OpenAPIHono, z } from "@hono/zod-openapi";
+import { createRoute, z } from "@hono/zod-openapi";
+import {
+  type ApiBindings,
+  apiApp,
+  type DataEnv,
+  dataOriginOf,
+  ErrorSchema,
+  reject,
+  SourceSchema,
+  Unavailable,
+  waitUntilOf,
+} from "@queria-io/api-kit";
 import { isochrone, matrix, route } from "@queria-io/routes";
-import type { Context } from "hono";
-import { cors } from "hono/cors";
-import { HTTPException } from "hono/http-exception";
 
 import { memoryBudget } from "./budget";
-import { checkKey, type KeyService } from "./keys";
-import { dataOptionsOf, fromDataset, type Loaded, Unavailable } from "./source";
+import { fromDataset, type Loaded } from "./source";
 
-export type Env = {
-  /** 経路タイルのデータセット (handle/name)。data.queria.io/datasets/<DATASET>/ から読む */
-  DATASET: string;
-  /** データを写した自分の R2 バケット (セルフホスト)。datasets/<データセット>/ の下に置く。あれば data.queria.io を読まない */
-  DATA?: R2Bucket;
-  /** Queria の API トークン (任意、secret)。DATA も DATA_GATEWAY も無いときに名乗り、data.queria.io の上限をトークンごとにする */
-  QUERIA_TOKEN?: string;
-  /** data.queria.io (Queria の data-gateway)。無ければふつうの fetch で読む */
-  DATA_GATEWAY?: Fetcher;
-  /** API キーの照合と回数の上限 (src/keys.ts)。無ければ照合しない (セルフホスト・テスト・手元) */
-  KEYS?: KeyService;
-};
+/** DATA・DATA_GATEWAY・QUERIA_TOKEN は経路タイルの読み先 (@queria-io/api-kit の DataEnv)、KEYS はキーの照合 */
+export type Env = DataEnv &
+  ApiBindings & {
+    /** 経路タイルのデータセット (handle/name)。data.queria.io/datasets/<DATASET>/ から読む */
+    DATASET: string;
+  };
 
 const API_VERSION = "0.7.0";
-const RATE_LIMIT =
-  "無料のキーは 1 分に 300 回・1 日 5 万回、Pro のキーは 1 分に 3,000 回、キーなしは IP アドレスごとに 1 分に 10 回・1 日 100 回まで";
-const ATTRIBUTION = ["© OpenStreetMap contributors", "出典: 国土地理院 (標高タイル)"];
+const RATE_LIMIT = "無料のキーは 1 分に 300 回・1 日 5 万回、Pro のキーは 1 分に 3,000 回まで";
+const ATTRIBUTION = "© OpenStreetMap contributors / 出典: 国土地理院 (標高タイル)";
 /**
  * 移動手段ごとの分数の上限と、到達圏を塗るマスの大きさ (度)。車は範囲が広いのでマスを粗くする。
  * mb は上限の分数で計算するときに持つメモリ (読んだ経路タイルを含む)。東京都心 (新宿駅) で測った値 (README.md の「API」の表)
@@ -102,31 +102,7 @@ const scaleOf = (mode: keyof typeof MODES, walkSpeed: number) =>
 export const memoryOf = (mode: keyof typeof MODES, minutes: number): number =>
   Math.max(1, MODES[mode].mb * (minutes / MODES[mode].maxMinutes) ** 2);
 
-type ErrorCode =
-  | "invalid_request"
-  | "invalid_key"
-  | "key_suspended"
-  | "origin_not_allowed"
-  | "not_found"
-  | "method_not_allowed"
-  | "rate_limited"
-  | "internal";
-
-const STATUS: Record<ErrorCode, 400 | 401 | 403 | 404 | 405 | 429 | 502> = {
-  invalid_request: 400,
-  invalid_key: 401,
-  key_suspended: 403,
-  origin_not_allowed: 403,
-  not_found: 404,
-  method_not_allowed: 405,
-  rate_limited: 429,
-  internal: 502,
-};
-
 const round = (x: number, digits: number) => Math.round(x * 10 ** digits) / 10 ** digits;
-
-const fail = (c: Context, code: ErrorCode, message: string) =>
-  c.json({ error: { code, message } }, STATUS[code], { "Cache-Control": "no-store" });
 
 /** 経路タイルを読む。テストでは手元の道路網を渡す */
 export type Load = (env: Env, waitUntil?: (p: Promise<unknown>) => void) => Promise<Loaded>;
@@ -135,12 +111,7 @@ export type Load = (env: Env, waitUntil?: (p: Promise<unknown>) => void) => Prom
 const opened = new Map<string, ReturnType<typeof fromDataset>>();
 export const fromQueria: Load = (env, waitUntil) => {
   const { DATASET } = env;
-  const open =
-    opened.get(DATASET) ??
-    fromDataset(DATASET, {
-      ...dataOptionsOf(env),
-      cache: caches.default,
-    });
+  const open = opened.get(DATASET) ?? fromDataset(DATASET, dataOriginOf(env), caches.default);
   opened.set(DATASET, open);
   return open(waitUntil);
 };
@@ -152,66 +123,9 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
   const isochroneMax = (mode: keyof typeof MODES) => runtime.minutes ?? MODES[mode].maxMinutes;
   /** 経路・所要時間の分数の上限 (経路タイルの上の分) */
   const pathMax = (mode: keyof typeof MODES) => runtime.minutes ?? MODES[mode].pathMinutes;
-  /** 上限を超えた呼び出し */
-  const tooLong = (c: Context, message: string) =>
-    c.json({ error: { code: "invalid_request" as const, message } }, 400, {
-      "Cache-Control": "no-store",
-    });
-  const waitUntilOf = (c: Context) => {
-    try {
-      const ctx = c.executionCtx;
-      return (p: Promise<unknown>) => ctx.waitUntil(p);
-    } catch {
-      return undefined;
-    }
-  };
-  const app = new OpenAPIHono<{ Bindings: Env }>({
-    defaultHook: (result, c) => {
-      if (result.success) return undefined;
-      const issue = result.error.issues[0];
-      return fail(c, "invalid_request", `${issue?.path.join(".") ?? ""}: ${issue?.message ?? ""}`);
-    },
-  });
+  const app = apiApp<{ Bindings: Env }>("routes");
 
-  app.onError((err, c) => {
-    // 本文を JSON として読めないとき、検査の前に hono が 400 の HTTPException を投げる
-    if (err instanceof HTTPException && err.status === 400)
-      return fail(c, "invalid_request", "リクエストの本文を JSON として読めません");
-    console.error(err);
-    if (err instanceof Unavailable || err.cause instanceof Unavailable)
-      return fail(c, "internal", err.message);
-    return fail(c, "internal", "サーバーで問題が起きました");
-  });
-
-  app.use("*", cors({ origin: "*", allowMethods: ["GET", "POST"] }));
-
-  // API キーと Origin を照合し、回数の上限を数える (src/keys.ts)。経路タイルを読む前に断る。
-  // 道ごとの受けるメソッド (所要時間は POST、到達圏は GET) 以外は 405、無い道は 404 で返すので、照合せず回数にも数えない
-  const ACCEPTED: Record<string, string[] | undefined> = {
-    "/v1/isochrone": ["GET", "HEAD"],
-    "/v1/matrix": ["POST"],
-    "/v1/route": ["POST"],
-  };
-  app.use("/v1/*", async (c, next) => {
-    if (!ACCEPTED[c.req.path]?.includes(c.req.method)) return next();
-    const checked = await checkKey(c.env.KEYS, "routes", c.req.raw);
-    if (!checked.ok) return fail(c, checked.code, checked.message);
-    return next();
-  });
-
-  const ErrorSchema = z
-    .object({ error: z.object({ code: z.string(), message: z.string() }) })
-    .openapi("Error");
-
-  const Source = z
-    .object({
-      dataset: z.string(),
-      version: z.string().openapi({ description: "答えに使った経路タイルのバージョン" }),
-      attribution: z
-        .array(z.string())
-        .openapi({ description: "出典の表示。結果を公開するときは一緒に表示する" }),
-    })
-    .openapi("Source");
+  const Source = SourceSchema;
 
   const Isochrone = z
     .object({
@@ -256,8 +170,8 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     ].join(""),
     request: {
       query: z.object({
-        lng: z.coerce.number().min(122).max(154).openapi({ example: 139.3943 }),
-        lat: z.coerce.number().min(20).max(46).openapi({ example: 35.6795 }),
+        latitude: z.coerce.number().min(20).max(46).openapi({ example: 35.6795 }),
+        longitude: z.coerce.number().min(122).max(154).openapi({ example: 139.3943 }),
         minutes: z.coerce.number().positive().openapi({ example: 10 }),
         mode: z.enum(["walk", "car"]).default("walk"),
         direction: z.enum(["in", "out"]).default("in").openapi({
@@ -283,27 +197,28 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         description: "到達圏",
       },
       400: error("問い合わせの誤り"),
-      401: error("API キーが無効"),
+      401: error("API キーが無いか無効"),
       403: error("Origin が登録されていない、キーが停止している"),
       429: error("回数の上限を超えた"),
-      502: error("経路タイルを読めない"),
+      500: error("経路タイルを読めない"),
     },
   });
 
   app.openapi(isochroneRoute, async (c) => {
-    const { lng, lat, minutes, mode, direction, slope, walk_speed } = c.req.valid("query");
+    const { latitude, longitude, minutes, mode, direction, slope, walk_speed } =
+      c.req.valid("query");
     const { spacing } = MODES[mode];
     const maxMinutes = isochroneMax(mode);
     // 経路タイルの上での分数。上限もこれで見る
     const tileMinutes = minutes * scaleOf(mode, walk_speed);
     if (tileMinutes > maxMinutes) {
-      return tooLong(
-        c,
-        `minutes: ${mode} は ${Math.floor((maxMinutes / scaleOf(mode, walk_speed)) * 10) / 10} 分までです`,
+      return reject(
+        "invalid_request",
+        `minutes: ${mode} takes at most ${Math.floor((maxMinutes / scaleOf(mode, walk_speed)) * 10) / 10} minutes`,
       );
     }
     const loaded = await load(c.env, waitUntilOf(c)).catch((e: unknown) => {
-      throw new Unavailable("経路タイルを読めません", { cause: e });
+      throw new Unavailable("cannot read the route tiles", { cause: e });
     });
     const compute = () =>
       isochrone(
@@ -312,7 +227,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
           maxBytes: runtime.isochroneTileBytes,
         }),
         {
-          center: { lng, lat },
+          center: { lng: longitude, lat: latitude },
           minutes: tileMinutes,
           spacing,
           direction,
@@ -340,15 +255,17 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
 
   const Point = z
     .object({
-      lng: z.number().min(122).max(154),
-      lat: z.number().min(20).max(46),
+      latitude: z.number().min(20).max(46),
+      longitude: z.number().min(122).max(154),
     })
     .openapi("Point");
+  /** @queria-io/routes に渡す形 */
+  const lngLat = (p: z.infer<typeof Point>) => ({ lng: p.longitude, lat: p.latitude });
 
   const Snapped = z
     .object({
-      lng: z.number(),
-      lat: z.number(),
+      latitude: z.number(),
+      longitude: z.number(),
       snap_distance_m: z.number().openapi({
         description: "渡した地点から道に寄せた地点までの直線距離 (m)。所要時間には入らない",
       }),
@@ -415,10 +332,10 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     responses: {
       200: { content: { "application/json": { schema: Matrix } }, description: "所要時間" },
       400: error("問い合わせの誤り"),
-      401: error("API キーが無効"),
+      401: error("API キーが無いか無効"),
       403: error("Origin が登録されていない、キーが停止している"),
       429: error("回数の上限を超えた"),
-      502: error("経路タイルを読めない"),
+      500: error("経路タイルを読めない"),
     },
   });
 
@@ -432,22 +349,21 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
       ...MATRIX_LIMITS[mode],
       budget: MATRIX_LIMITS[mode].budget * runtime.matrixScale,
     };
-    const bad = (message: string) =>
-      c.json({ error: { code: "invalid_request", message } }, 400, { "Cache-Control": "no-store" });
+    const bad = (message: string) => reject("invalid_request", message);
     if (max_minutes !== undefined && max_minutes > maxMinutes) {
-      return tooLong(c, `max_minutes: ${mode} は ${maxMinutes} 分までです`);
+      return bad(`max_minutes: ${mode} takes at most ${maxMinutes} minutes`);
     }
     const max = max_minutes ?? maxMinutes;
     const fewer = Math.min(sources.length, targets.length);
     if (fewer * max * scale > limit.budget) {
       return bad(
-        `sources・targets: ${mode} は少ない側の地点数 × max_minutes を ${Math.floor(limit.budget / scale)} までにしてください (いまは ${fewer} × ${max})`,
+        `sources, targets: for ${mode}, the fewer side's points × max_minutes must be at most ${Math.floor(limit.budget / scale)} (now ${fewer} × ${max})`,
       );
     }
     if (Math.max(sources.length, targets.length) > limit.points)
-      return bad(`sources・targets: ${limit.points} 地点までにしてください`);
+      return bad(`sources, targets: at most ${limit.points} points each`);
     const loaded = await load(c.env, waitUntilOf(c)).catch((e: unknown) => {
-      throw new Unavailable("経路タイルを読めません", { cause: e });
+      throw new Unavailable("cannot read the route tiles", { cause: e });
     });
     // 所要時間は探索を何度も行い、読んだタイルも持つので、どの移動手段も枠を全部取って isolate の中で 1 つずつ計算する
     const m = await budget(
@@ -460,8 +376,8 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
             direction: sources.length <= targets.length ? "out" : "in",
           }),
           {
-            sources,
-            targets,
+            sources: sources.map(lngLat),
+            targets: targets.map(lngLat),
             maxMinutes: max * scale,
           },
         ),
@@ -469,7 +385,11 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     );
     const snapped = (p: (typeof m.sources)[number]) =>
       p
-        ? { lng: round(p.lng, 6), lat: round(p.lat, 6), snap_distance_m: Math.round(p.distance) }
+        ? {
+            latitude: round(p.lat, 6),
+            longitude: round(p.lng, 6),
+            snap_distance_m: Math.round(p.distance),
+          }
         : null;
     return c.json(
       {
@@ -556,11 +476,11 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     responses: {
       200: { content: { "application/geo+json": { schema: RouteFeature } }, description: "経路" },
       400: error("問い合わせの誤り"),
-      401: error("API キーが無効"),
+      401: error("API キーが無いか無効"),
       403: error("Origin が登録されていない、キーが停止している"),
       404: error("上限の分数までに着かない区間がある、または近くに道が無い地点がある"),
       429: error("回数の上限を超えた"),
-      502: error("経路タイルを読めない"),
+      500: error("経路タイルを読めない"),
     },
   });
 
@@ -570,7 +490,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     const scale = scaleOf(mode, walk_speed);
     const tileMax = pathMax(mode);
     const loaded = await load(c.env, waitUntilOf(c)).catch((e: unknown) => {
-      throw new Unavailable("経路タイルを読めません", { cause: e });
+      throw new Unavailable("cannot read the route tiles", { cause: e });
     });
     // 区間を 1 つずつ探索し、読んだタイルは区間のあいだで使い回すので、所要時間と同じく枠を全部取る
     const r = await budget(
@@ -582,23 +502,20 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
             direction: "out",
           }),
           {
-            points,
+            points: points.map(lngLat),
             maxMinutes: tileMax,
           },
         ),
       waitUntilOf(c),
     );
-    const notFound = (message: string) =>
-      c.json({ error: { code: "not_found" as const, message } }, 404, {
-        "Cache-Control": "no-store",
-      });
+    const notFound = (message: string) => reject("not_found", message);
     const away = r.points.findIndex((p) => !p);
-    if (away >= 0) return notFound(`points[${away}]: 1km 以内に道がありません`);
+    if (away >= 0) return notFound(`points[${away}]: no road within 1 km`);
     const legs = r.legs.flatMap((leg) => (leg ? [leg] : []));
     const missing = r.legs.findIndex((leg) => !leg);
     if (missing >= 0) {
       return notFound(
-        `points[${missing}] から points[${missing + 1}] まで、${Math.floor((tileMax / scale) * 10) / 10} 分までに着く道がありません`,
+        `points[${missing}] to points[${missing + 1}]: no road arrives within ${Math.floor((tileMax / scale) * 10) / 10} minutes`,
       );
     }
     // 区間の境の点は 1 つにまとめる。経由地を出るときと着くときで寄せた道が違えば、2 点とも残す
@@ -629,8 +546,8 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
           points: r.points.map((p) =>
             p
               ? {
-                  lng: round(p.lng, 6),
-                  lat: round(p.lat, 6),
+                  latitude: round(p.lat, 6),
+                  longitude: round(p.lng, 6),
                   snap_distance_m: Math.round(p.distance),
                 }
               : null,
@@ -645,7 +562,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
 
   app.doc31("/openapi.json", {
     openapi: "3.1.0",
-    security: [{ ApiKeyQuery: [] }, { ApiKeyBearer: [] }, {}],
+    security: [{ ApiKeyBearer: [] }, { ApiKeyQuery: [] }],
     info: {
       title: "Queria Routes",
       version: API_VERSION,
@@ -656,7 +573,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         "- `POST /v1/route`: 経由地を順に通る道のりの線・長さ・所要時間を返す",
         "計算は npm の `@queria-io/routes` と同じで、同じ経路タイルを読めばブラウザでも同じ結果になる。",
         `分数の上限は、到達圏が徒歩 ${MODES.walk.maxMinutes} 分・車 ${MODES.car.maxMinutes} 分、経路と所要時間が徒歩 ${MODES.walk.pathMinutes} 分・車 ${MODES.car.pathMinutes} 分。`,
-        "API キーを `key` のクエリか `Authorization: Bearer` で渡す。キーは [queria.io](https://queria.io/settings/developer-keys) でログインして発行する。ブラウザから呼ぶときは、呼び出し元の Origin をキーに登録する。",
+        "API キーを `Authorization: Bearer` で渡す (`key` のクエリは Origin を登録したブラウザ用のキーだけ)。キーは [queria.io](https://queria.io/settings/developer-keys) でログインして発行する。ブラウザから呼ぶときは、呼び出し元の Origin をキーに登録する。",
         `呼び出しの回数の上限は、${RATE_LIMIT}。結果を公開するときは \`source.attribution\` の出典も表示する。`,
         "`info.version` はセマンティックバージョニングで付ける。1.0.0 より前は互換性を約束しない。",
       ].join("\n\n"),
@@ -687,19 +604,11 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
 
   app.get("/", (c) => c.redirect("/docs", 302));
   app.get("/docs", (c) => c.html(DOCS_HTML, 200, { "Cache-Control": "public, max-age=3600" }));
-  app.all("/v1/isochrone", (c) => {
-    c.header("Allow", "GET");
-    return fail(c, "method_not_allowed", "GET で呼んでください");
-  });
-  app.all("/v1/matrix", (c) => {
-    c.header("Allow", "POST");
-    return fail(c, "method_not_allowed", "POST で呼んでください");
-  });
-  app.all("/v1/route", (c) => {
-    c.header("Allow", "POST");
-    return fail(c, "method_not_allowed", "POST で呼んでください");
-  });
-  app.notFound((c) => fail(c, "not_found", "見つかりません"));
+  const methodNotAllowed = (allow: string) => () =>
+    reject("method_not_allowed", `Use ${allow}`, { Allow: allow });
+  app.all("/v1/isochrone", methodNotAllowed("GET"));
+  app.all("/v1/matrix", methodNotAllowed("POST"));
+  app.all("/v1/route", methodNotAllowed("POST"));
   return app;
 };
 
