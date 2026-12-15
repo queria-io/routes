@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { makeApp as makeAnalytics } from "../../../analytics/src/index";
 import { memoryNetwork, twoWay } from "../../js/test/fixture";
 import { type Load, makeApp } from "../src/index";
 
@@ -80,6 +81,29 @@ describe("GET /v1/isochrone", () => {
     const xs = body.geometry.coordinates[0][0].map(([x]) => x);
     expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(0.008);
     expect(Math.max(...xs) - Math.min(...xs)).toBeLessThan(0.011);
+  });
+
+  it("passes an isochrone directly to analytics as a Feature or geometry", async () => {
+    const analytics = makeAnalytics(load, async () => ({
+      version: "test",
+      rows: async () => [],
+      points: async () => [],
+    }));
+    const feature = await json(
+      await get(`latitude=${ORIGIN.lat}&longitude=${ORIGIN.lng}&minutes=5`),
+    );
+    for (const area of [feature, feature.geometry]) {
+      const response = await analytics.request(
+        "/v1/stats",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ area }),
+        },
+        { ...env, STATS_DATASET: "queria/area_profile" },
+      );
+      expect(response.status).toBe(200);
+    }
   });
 
   it("returns an empty area where there is no road", async () => {
