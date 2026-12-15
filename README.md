@@ -79,6 +79,8 @@ const { legs } = await route(network, {
 
 `worker/` は同じ計算を HTTP で返します。API キーは [queria.io](https://queria.io/settings/developer-keys) で発行し、`Authorization: Bearer` で渡します（`key` のクエリで渡せるのは、Origin を登録したブラウザ用のキーだけです）。地点は `latitude`・`longitude` で渡します。
 
+未定義のクエリパラメータや JSON のキー（入れ子の地点のキーを含む）を渡すと、400（`invalid_request`）を返します。
+
 ```bash
 curl -H "Authorization: Bearer $QUERIA_API_KEY" \
   "https://routes.queria.io/v1/isochrone?latitude=35.6795&longitude=139.3943&minutes=10&mode=walk"

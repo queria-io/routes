@@ -28,6 +28,16 @@ type Body = {
 const json = async (res: Response): Promise<Body> => (await res.json()) as Body;
 
 describe("GET /v1/isochrone", () => {
+  it("rejects an unknown query parameter", async () => {
+    const res = await get(`latitude=${ORIGIN.lat}&longitude=${ORIGIN.lng}&minutes=5&mod=car`);
+
+    expect(res.status).toBe(400);
+    expect((await json(res)).error).toEqual({
+      code: "invalid_request",
+      message: "Unknown parameter: mod",
+    });
+  });
+
   it("scales the walk by walk_speed, and limits minutes by the distance", async () => {
     const res = await get(
       `latitude=${ORIGIN.lat}&longitude=${ORIGIN.lng}&minutes=10&walk_speed=40&slope=false`,
@@ -163,6 +173,16 @@ type MatrixBody = {
 };
 
 describe("POST /v1/matrix", () => {
+  it("rejects an unknown key in a source point", async () => {
+    const res = await post({ sources: [{ ...east(0), lat: ORIGIN.lat }], targets: [east(100)] });
+
+    expect(res.status).toBe(400);
+    expect((await json(res)).error).toEqual({
+      code: "invalid_request",
+      message: "Unknown parameter: lat",
+    });
+  });
+
   it("returns minutes between every source and target", async () => {
     const res = await post({ sources: [east(0), east(-300)], targets: [east(410), east(-1000)] });
     const body = (await res.json()) as MatrixBody;
@@ -308,6 +328,16 @@ const postRoute = (body: unknown) =>
   );
 
 describe("POST /v1/route", () => {
+  it("rejects an unknown JSON key", async () => {
+    const res = await postRoute({ points: [east(0), east(100)], walk_sped: 60 });
+
+    expect(res.status).toBe(400);
+    expect((await json(res)).error).toEqual({
+      code: "invalid_request",
+      message: "Unknown parameter: walk_sped",
+    });
+  });
+
   it("returns the road through the stops, its length and minutes", async () => {
     const res = await postRoute({ points: [east(-300), east(410), east(160)] });
     const body = (await res.json()) as RouteBody;

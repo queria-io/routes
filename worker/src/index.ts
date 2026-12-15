@@ -196,7 +196,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         content: { "application/geo+json": { schema: Isochrone } },
         description: "到達圏",
       },
-      400: error("問い合わせの誤り"),
+      400: error("問い合わせの誤り (unknown parameters を含む)"),
       401: error("API キーが無いか無効"),
       403: error("Origin が登録されていない、キーが停止している"),
       429: error("回数の上限を超えた"),
@@ -331,7 +331,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     },
     responses: {
       200: { content: { "application/json": { schema: Matrix } }, description: "所要時間" },
-      400: error("問い合わせの誤り"),
+      400: error("問い合わせの誤り (unknown parameters を含む)"),
       401: error("API キーが無いか無効"),
       403: error("Origin が登録されていない、キーが停止している"),
       429: error("回数の上限を超えた"),
@@ -475,7 +475,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     },
     responses: {
       200: { content: { "application/geo+json": { schema: RouteFeature } }, description: "経路" },
-      400: error("問い合わせの誤り"),
+      400: error("問い合わせの誤り (unknown parameters を含む)"),
       401: error("API キーが無いか無効"),
       403: error("Origin が登録されていない、キーが停止している"),
       404: error("上限の分数までに着かない区間がある、または近くに道が無い地点がある"),
