@@ -6,19 +6,12 @@ import {
   cachedStore,
   type DataOrigin,
   datasetStore,
+  followMainAsync,
   type RangeCache,
   Unavailable,
   versionName,
 } from "@queria-io/api-kit";
-import {
-  openParquet,
-  openRef,
-  readRows,
-  type Ref,
-  type Store,
-  tableFiles,
-  type Version,
-} from "@queria-io/fdl";
+import { openParquet, readRows, type Store, tableFiles, type Version } from "@queria-io/fdl";
 import { type Network, type NetworkOptions, pmtilesNetwork } from "@queria-io/routes";
 
 export const TILES_TABLE = "tilesets.tilesets";
@@ -60,13 +53,10 @@ export const fromDataset = (
   const store = cache
     ? cachedStore(remote, cache, `https://routes.invalid/object/${encodeURI(dataset)}/`)
     : remote;
-  const main: Ref = openRef(store, "refs/heads/main");
-  let last: { id: string; loaded: Promise<Loaded> } | undefined;
-  return async (waitUntil) => {
-    const v = await main.current();
-    waitUntil?.(main.refresh().catch(console.error));
-    if (last?.id === v.record.id) return last.loaded;
-    const loaded = archives(store, v).then((byName) => ({
+  // tilesets.tilesets を読み終えたものだけを、同じ isolate のほかのリクエストと共有する
+  const follow = followMainAsync(store, async (v): Promise<Loaded> => {
+    const byName = await archives(store, v);
+    return {
       version: versionName("routes", v),
       network: (mode: string, networkOptions?: NetworkOptions) =>
         pmtilesNetwork(
@@ -79,13 +69,7 @@ export const fromDataset = (
           mode,
           networkOptions,
         ),
-    }));
-    last = { id: v.record.id, loaded };
-    // 同じ isolate のほかのリクエストもこの Promise を待つので、このリクエストが打ち切られても読み終える
-    const settled = loaded.catch(() => {
-      if (last?.loaded === loaded) last = undefined;
-    });
-    waitUntil?.(settled);
-    return loaded;
-  };
+    };
+  });
+  return async (waitUntil) => (await follow(waitUntil)).value;
 };
