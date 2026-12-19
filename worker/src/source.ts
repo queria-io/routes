@@ -2,9 +2,11 @@
 // tilesets.tilesets (アーカイブごとに name とアセットの sha256) を読み、PMTiles をアセットから HTTP の Range で読む。
 // 経路タイルを作り直して main が進めば、デプロイなしで読む先が切り替わる
 import {
+  assetSource,
   cachedStore,
   type DataOrigin,
   datasetStore,
+  type RangeCache,
   Unavailable,
   versionName,
 } from "@queria-io/api-kit";
@@ -18,7 +20,6 @@ import {
   type Version,
 } from "@queria-io/fdl";
 import { type Network, type NetworkOptions, pmtilesNetwork } from "@queria-io/routes";
-import type { Source } from "pmtiles";
 
 export const TILES_TABLE = "tilesets.tilesets";
 
@@ -44,28 +45,6 @@ const archives = async (store: Store, v: Version): Promise<Map<string, string>> 
     throw new Unavailable(`${TILES_TABLE} has a row without name or sha256`);
   return new Map(rows.flat().map((r) => [r.name, r.sha256]));
 };
-
-/**
- * アセットの PMTiles を Range で読む Source。アセットは中身の sha256 を名前にしていて変わらないので、
- * 読んだ範囲を拠点のキャッシュ (cache) に置き、別のリクエストでも読み直さない
- */
-export type RangeCache = Pick<Cache, "match" | "put">;
-
-export const assetSource = (store: Store, sha256: string, cache?: RangeCache): Source => ({
-  getKey: () => sha256,
-  getBytes: async (offset, length) => {
-    const url = `https://routes.invalid/assets/${sha256}/${offset}-${length}`;
-    const hit = await cache?.match(url).catch(() => undefined);
-    if (hit) return { data: await hit.arrayBuffer() };
-    const data = await store.range(`assets/${sha256}`, offset, length);
-    const put = cache?.put(
-      url,
-      new Response(data.slice(0), { headers: { "Cache-Control": "public, max-age=2592000" } }),
-    );
-    await put?.catch(() => {});
-    return { data };
-  },
-});
 
 /**
  * データセット (handle/name) の main を開き、移動手段の道路網を返す関数を作る。開いたバージョンと
@@ -95,7 +74,7 @@ export const fromDataset = (
             const sha = byName.get(name);
             if (!sha) throw new Unavailable(`no archive ${name}`);
             // アセットの範囲は assetSource だけが拠点に置く (store を通すと 2 か所に置く)
-            return assetSource(remote, sha, cache);
+            return assetSource(remote, sha, cache, "https://routes.invalid/");
           },
           mode,
           networkOptions,
