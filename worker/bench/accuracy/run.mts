@@ -22,7 +22,7 @@ const cache = {
   match: async (url: RequestInfo | URL) => kept.get(String(url))?.clone(),
   put: async (url: RequestInfo | URL, res: Response) => void kept.set(String(url), res),
 };
-const loaded = await fromDataset("queria/routes", { cache })();
+const loaded = await fromDataset("queria/routes", { headers: {} }, cache)();
 
 // 決まった種の乱数 (Park–Miller)
 const random = (seed: number) => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
