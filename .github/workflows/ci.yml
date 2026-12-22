@@ -28,3 +28,29 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+
+  worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: worker/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: |
+            js/pnpm-lock.yaml
+            worker/pnpm-lock.yaml
+      # The worker links ../js, so js needs its own dependencies first
+      - run: pnpm install --frozen-lockfile
+        working-directory: js
+      - run: pnpm install --frozen-lockfile
+        working-directory: worker
+      - run: pnpm typecheck
+        working-directory: worker
+      - run: pnpm test
+        working-directory: worker
+      - run: pnpm check
+        working-directory: worker

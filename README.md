@@ -77,10 +77,13 @@ const { legs } = await route(network, {
 
 ## API
 
-`worker/` は同じ計算を HTTP で返します。API キーは [queria.io](https://queria.io/settings/developer-keys) で発行します。
+`worker/` は同じ計算を HTTP で返します。API キーは [queria.io](https://queria.io/settings/developer-keys) で発行し、`Authorization: Bearer` で渡します（`key` のクエリで渡せるのは、Origin を登録したブラウザ用のキーだけです）。地点は `latitude`・`longitude` で渡します。
+
+未定義のクエリパラメータや JSON のキー（入れ子の地点のキーを含む）を渡すと、400（`invalid_request`）を返します。
 
 ```bash
-curl "https://routes.queria.io/v1/isochrone?lng=139.3943&lat=35.6795&minutes=10&mode=walk&key=qa_..."
+curl -H "Authorization: Bearer $QUERIA_API_KEY" \
+  "https://routes.queria.io/v1/isochrone?latitude=35.6795&longitude=139.3943&minutes=10&mode=walk"
 ```
 
 応答は GeoJSON の Feature で、`geometry` が到達圏の MultiPolygon、`properties` が条件、`source` が経路タイルのバージョンと出典です。仕様は `/docs` と `/openapi.json` にあります。経路タイルは Queria の `routes` データセットの `tilesets.tilesets` が指すアセットを読みます。
@@ -90,8 +93,8 @@ curl "https://routes.queria.io/v1/isochrone?lng=139.3943&lat=35.6795&minutes=10&
 所要時間は `POST /v1/matrix` に出発地と目的地を JSON で渡します。
 
 ```bash
-curl -X POST "https://routes.queria.io/v1/matrix?key=qa_..." -H "Content-Type: application/json" \
-  -d '{"sources":[{"lng":139.3943,"lat":35.6795}],"targets":[{"lng":139.4007,"lat":35.6716}],"mode":"walk"}'
+curl -X POST "https://routes.queria.io/v1/matrix" -H "Authorization: Bearer $QUERIA_API_KEY" -H "Content-Type: application/json" \
+  -d '{"sources":[{"latitude":35.6795,"longitude":139.3943}],"targets":[{"latitude":35.6716,"longitude":139.4007}],"mode":"walk"}'
 ```
 
 応答の `minutes[i][j]` が `sources[i]` から `targets[j]` までの分、`distance_m[i][j]` がその道のりの長さ（m）です。長さは道に寄せた地点から道に沿って球面で測ります。`max_minutes`（既定と上限は徒歩 60 分・車 45 分）までに着かない組は `null` です。徒歩では、`slope`（既定 `true`。`false` で坂を入れない）と `walk_speed`（平らな道の分速 m、既定 80、40〜120）を渡せます。到達圏の `slope`・`walk_speed` も同じです。たとえば不動産の広告の徒歩所要時間（道路距離 80m を 1 分とし、1 分未満は切り上げ）は、`"slope": false` で求めた `minutes` を切り上げます。`sources`・`targets` には道に寄せた位置と、渡した地点からの直線距離（`snap_distance_m`、所要時間には入りません）を返します。
@@ -99,8 +102,8 @@ curl -X POST "https://routes.queria.io/v1/matrix?key=qa_..." -H "Content-Type: a
 経路は `POST /v1/route` に地点を順に渡します。
 
 ```bash
-curl -X POST "https://routes.queria.io/v1/route?key=qa_..." -H "Content-Type: application/json" \
-  -d '{"points":[{"lng":139.3943,"lat":35.6795},{"lng":139.4007,"lat":35.6716}],"mode":"walk"}'
+curl -X POST "https://routes.queria.io/v1/route" -H "Authorization: Bearer $QUERIA_API_KEY" -H "Content-Type: application/json" \
+  -d '{"points":[{"latitude":35.6795,"longitude":139.3943},{"latitude":35.6716,"longitude":139.4007}],"mode":"walk"}'
 ```
 
 応答は GeoJSON の Feature で、`geometry` が道に寄せた出発地から目的地までの LineString、`properties` に全体と区間ごと（`legs`）の `minutes`・`distance_m` と、道に寄せた地点（`points`）を返します。地点は出発地・経由地・目的地を合わせて 10 地点まで、区間ごとの所要時間は徒歩 60 分・車 45 分までです。経路と所要時間は道のりをたどるために探索した経路タイルを全部持つので、車 60 分では 110MB ほどになり isolate に収まりません（車 45 分で 70MB）。上限までに着かない区間と、1km 以内に道が無い地点は 404 を返します。`slope`・`walk_speed` は `/v1/matrix` と同じです。経路タイルに道路の名前は無いので、曲がる場所の案内は返しません。
@@ -172,8 +175,8 @@ cd js
 pnpm install
 cd ../worker
 pnpm install
-npx wrangler login
-npx wrangler r2 bucket create routes-data
+pnpm exec cf auth login
+pnpm exec cf r2 buckets create --name routes-data
 ```
 
 R2 の [API トークン](https://developers.cloudflare.com/r2/api/tokens/)（S3 互換）を作り、環境変数に入れます。
@@ -191,9 +194,9 @@ pnpm mirror
 pnpm self-host
 ```
 
-`https://routes.<アカウントのサブドメイン>.workers.dev` で API が動きます。設定は [`worker/wrangler.self-host.jsonc`](worker/wrangler.self-host.jsonc) にあります。
+`https://routes.<アカウントのサブドメイン>.workers.dev` で API が動きます。設定は [`worker/cloudflare.config.ts`](worker/cloudflare.config.ts) の `self-host` にあります。
 
-- `pnpm mirror` は [`fdl mirror`](https://fdl.queria.io/reference/cli#fdl-mirror) で、経路タイル（`queria/routes`）の今のバージョンを `s3://routes-data/datasets/<データセット>/` にコピーします。data.queria.io への要求は 1 分に 200 回までに間引くので、トークンなしの上限（IP アドレスごとに 1 分 300 回）の中でコピーできます。バケット名を変えるときは `R2_BUCKET` に入れ、`wrangler.self-host.jsonc` の `bucket_name` も合わせます
+- `pnpm mirror` は [`fdl mirror`](https://fdl.queria.io/reference/cli#fdl-mirror) で、経路タイル（`queria/routes`）の今のバージョンを `s3://routes-data/datasets/<データセット>/` にコピーします。data.queria.io への要求は 1 分に 200 回までに間引くので、トークンなしの上限（IP アドレスごとに 1 分 300 回）の中でコピーできます。バケット名を変えるときは `R2_BUCKET` に入れ、`worker/cloudflare.config.ts` の `self-host` の R2 バケット名も合わせます
 - Queria のデータは更新されます。最新のデータにするのは必要なときだけで構いません。そのときは `pnpm mirror` をもう一度実行します。コピー済みのファイルは飛ばすので、新しいファイルだけをコピーします。`pnpm mirror --prune` で、今のバージョンが使わない古いファイルをバケットから消せます
 - データの更新は自分で行います。その代わり、API の呼び出しに Queria への依存も料金もありません
 - API キーの照合と回数の上限は付けていません。外に公開するときは、Cloudflare の WAF のレート制限などで上限をかけます
@@ -227,7 +230,7 @@ OpenStreetMap から作った経路タイルは ODbL のデータベースです
 
 Cloudflare の Workers Builds が、`production` ブランチへの push で本番（`queria-routes`、https://routes.queria.io）に、`main` への push で stg（`queria-routes-stg`、https://routes.stg.queria.io）にデプロイします。main に入った変更は、main → production の PR を「Create a merge commit」でマージすると本番に出ます。
 
-stg は誰でも呼べますが、キーなしの試用はなく、stg の Queria で発行した API キーが要ります。キーは stg の Queria で照合します。データは本番と同じ data.queria.io の公開データセットを読みます。手でデプロイするときは`worker/` で `pnpm run deploy`（本番）か `pnpm run deploy:stg`（stg）を実行します。
+stg は誰でも呼べますが、stg の Queria で発行した API キーが要ります。キーは stg の Queria で照合します。データは本番と同じ data.queria.io の公開データセットを読みます。手でデプロイするときは`worker/` で `pnpm run deploy`（本番）か `pnpm run deploy:stg`（stg）を実行します。
 
 ## リリース
 
