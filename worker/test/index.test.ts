@@ -69,7 +69,7 @@ describe("GET /v1/isochrone", () => {
       mode: "walk",
       minutes: 5,
       direction: "in",
-      spacing_m: 30,
+      spacing: 30,
     });
     expect(body.source).toEqual({
       dataset: "queria/routes",
@@ -162,10 +162,10 @@ const east = (m: number) => ({
 
 type MatrixBody = {
   minutes: (number | null)[][];
-  distance_m: (number | null)[][];
+  distance: (number | null)[][];
   slope?: boolean;
   walk_speed?: number;
-  sources: ({ latitude: number; longitude: number; snap_distance_m: number } | null)[];
+  sources: ({ latitude: number; longitude: number; snap_distance: number } | null)[];
   targets: unknown[];
   max_minutes: number;
   source: unknown;
@@ -194,14 +194,15 @@ describe("POST /v1/matrix", () => {
       [8.9, 8.8],
     ]);
     // 道のりの長さは球面で測るので、試験の道 (赤道の 1 度 = 111,320m で置いた点) より 0.1% ほど短い
-    expect(body.distance_m).toEqual(
+    expect(body.distance).toEqual(
       [
         [410, 1000],
         [710, 700],
       ].map((row) => row.map((d) => expect.closeTo(d, -1))),
     );
     expect(body).toMatchObject({ max_minutes: 60, slope: true, walk_speed: 80 });
-    expect(body.sources[0]).toMatchObject({ snap_distance_m: 0 });
+    expect(body.sources[0]).toMatchObject({ snap_distance: 0 });
+    expect(body.targets[0]).toMatchObject({ snap_distance: 0 });
     expect(body.source).toMatchObject({ dataset: "queria/routes" });
   });
 
@@ -314,8 +315,8 @@ type RouteBody = {
   geometry: { type: string; coordinates: [number, number][] };
   properties: {
     minutes: number;
-    distance_m: number;
-    legs: { minutes: number; distance_m: number; coordinates: number }[];
+    distance: number;
+    legs: { minutes: number; distance: number; coordinates: number }[];
     points: unknown[];
   };
   error: { code: string; message: string };
@@ -347,7 +348,16 @@ describe("POST /v1/route", () => {
     // 710m (8.875 分) と 250m (3.125 分)
     expect(body.properties.minutes).toBe(12);
     // 距離は球面で測るので、試験の道 (赤道の 1 度 = 111,320m で置いた点) より 0.1% ほど短い
-    expect(body.properties.distance_m).toBeCloseTo(960, -1);
+    expect(body.properties.distance).toBeCloseTo(960, -1);
+    expect(body.properties.legs.map((l) => l.distance)).toEqual([
+      expect.closeTo(710, -1),
+      expect.closeTo(250, -1),
+    ]);
+    expect(body.properties.points).toMatchObject([
+      { snap_distance: 0 },
+      { snap_distance: 0 },
+      { snap_distance: 0 },
+    ]);
     expect(body.properties.legs.map((l) => l.minutes)).toEqual([8.9, 3.1]);
     // 区間の境の点は 1 つにまとめる
     expect(body.geometry.coordinates).toHaveLength(
