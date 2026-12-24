@@ -1,4 +1,4 @@
-import { PMTiles, ResolvedValueCache, type Source, tileIdToZxy, zxyToTileId } from "pmtiles";
+import { type Cache, PMTiles, ResolvedValueCache, type Source, tileIdToZxy, zxyToTileId } from "pmtiles";
 import { type NodeTile, type ProfileTile, parseNodeTile, parseProfileTile } from "./tiles.js";
 
 export const ZOOM = 12;
@@ -87,10 +87,19 @@ export interface NetworkOptions {
    * one or two rings of tiles more than the search reaches (about 12% more tiles for a 90-minute drive)
    */
   readAhead?: boolean;
+  /**
+   * Where the headers and directories of the archives are kept (see directoryCache). Pass the same one
+   * to networks opened again and again on the same archives, so that only the first reads them.
+   * By default each archive opened keeps its own
+   */
+  directories?: Cache;
 }
 
-/** Header and directories are kept only once read, so a failed read is tried again */
-const archive = (source: string | Source) => new PMTiles(source, new ResolvedValueCache());
+/** A place for headers and directories. They are kept only once read, so a failed read is tried again */
+export const directoryCache = (): Cache => new ResolvedValueCache();
+
+const archive = (source: string | Source, { directories = directoryCache() }: NetworkOptions) =>
+  new PMTiles(source, directories);
 
 const fromArchive = <T>(archive: PMTiles, parse: (b: ArrayBuffer) => T, { size, maxBytes }: NetworkOptions) => {
   const read = cached(
@@ -132,11 +141,11 @@ export function pmtilesNetworks(
   source: (name: string) => string | Source,
   options: NetworkOptions = {},
 ): (profile: string) => Network {
-  const nodes = fromArchive(archive(source("nodes")), parseNodeTile, options);
+  const nodes = fromArchive(archive(source("nodes"), options), parseNodeTile, options);
   const profiles = new Map<string, Network["profile"]>();
   return (profile) => {
     const known = profiles.get(profile);
-    const read = known ?? fromArchive(archive(source(profile)), (b) => parseProfileTile(b, options.direction), options);
+    const read = known ?? fromArchive(archive(source(profile), options), (b) => parseProfileTile(b, options.direction), options);
     if (!known) profiles.set(profile, read);
     return { nodes, profile: options.readAhead ? readingAhead(read, nodes) : read };
   };

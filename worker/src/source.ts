@@ -18,7 +18,12 @@ import {
   tableFiles,
   type Version,
 } from "@queria-io/fdl";
-import { type Network, type NetworkOptions, pmtilesNetwork } from "@queria-io/routes";
+import {
+  directoryCache,
+  type Network,
+  type NetworkOptions,
+  pmtilesNetwork,
+} from "@queria-io/routes";
 
 export const TILES_TABLE = "tilesets.tilesets";
 
@@ -62,6 +67,8 @@ export const fromDataset = (
   // tilesets.tilesets を読み終えたものだけを、同じ isolate のほかのリクエストと共有する
   const followed = follow(store, async (v): Promise<Loaded> => {
     const byName = await archives(store, v);
+    // アーカイブの見出しと索引 (どのタイルがどこにあるか) は計算をまたいで持ち、2 回目から読み直さない
+    const directories = directoryCache();
     return {
       version: versionName("routes", v),
       network: (mode: string, networkOptions?: NetworkOptions) =>
@@ -73,7 +80,7 @@ export const fromDataset = (
             return assetSource(remote, sha, cache, "https://routes.invalid/");
           },
           mode,
-          networkOptions,
+          { ...networkOptions, directories },
         ),
     };
   });
