@@ -86,7 +86,7 @@ curl -H "Authorization: Bearer $QUERIA_API_KEY" \
   "https://routes.queria.io/v1/isochrone?latitude=35.6795&longitude=139.3943&minutes=10&mode=walk"
 ```
 
-応答は GeoJSON の Feature で、`geometry` が到達圏の MultiPolygon、`properties` が条件、`source` が経路タイルのバージョンと出典です。仕様は `/docs` と `/openapi.json` にあります。経路タイルは Queria の `routes` データセットの `tilesets.tilesets` が指すアセットを読みます。
+応答は GeoJSON の Feature で、`geometry` が到達圏の MultiPolygon、`properties` が条件、`source` が経路タイルのバージョンと出典です。`properties.spacing` は輪郭を引く格子の間隔（徒歩 30 メートル、車 50 メートル）です。仕様は `/docs` と `/openapi.json` にあります。経路タイルは Queria の `routes` データセットの `tilesets.tilesets` が指すアセットを読みます。
 
 到達圏や円の中の人口・世帯・施設と、人口などが目標に届く範囲（限界値商圏）は、analytics.queria.io（[queria-io/analytics](https://github.com/queria-io/analytics)）の `/v1/stats`・`/v1/threshold` が返します。到達圏の応答の `geometry` を、そのまま `POST /v1/stats` の `area` に渡せます。
 
@@ -97,7 +97,7 @@ curl -X POST "https://routes.queria.io/v1/matrix" -H "Authorization: Bearer $QUE
   -d '{"sources":[{"latitude":35.6795,"longitude":139.3943}],"targets":[{"latitude":35.6716,"longitude":139.4007}],"mode":"walk"}'
 ```
 
-応答の `minutes[i][j]` が `sources[i]` から `targets[j]` までの分、`distance_m[i][j]` がその道のりの長さ（m）です。長さは道に寄せた地点から道に沿って球面で測ります。`max_minutes`（既定と上限は徒歩 60 分・車 45 分）までに着かない組は `null` です。徒歩では、`slope`（既定 `true`。`false` で坂を入れない）と `walk_speed`（平らな道の分速 m、既定 80、40〜120）を渡せます。到達圏の `slope`・`walk_speed` も同じです。たとえば不動産の広告の徒歩所要時間（道路距離 80m を 1 分とし、1 分未満は切り上げ）は、`"slope": false` で求めた `minutes` を切り上げます。`sources`・`targets` には道に寄せた位置と、渡した地点からの直線距離（`snap_distance_m`、所要時間には入りません）を返します。
+応答の `minutes[i][j]` が `sources[i]` から `targets[j]` までの分、`distance[i][j]` がその道のりの長さ（メートル）です。長さは道に寄せた地点から道に沿って球面で測ります。`max_minutes`（既定と上限は徒歩 60 分・車 45 分）までに着かない組は `null` です。徒歩では、`slope`（既定 `true`。`false` で坂を入れない）と `walk_speed`（平らな道の分速 m、既定 80、40〜120）を渡せます。到達圏の `slope`・`walk_speed` も同じです。たとえば不動産の広告の徒歩所要時間（道路距離 80m を 1 分とし、1 分未満は切り上げ）は、`"slope": false` で求めた `minutes` を切り上げます。`sources`・`targets` には道に寄せた位置と、渡した地点からの直線距離（`snap_distance`、メートル単位、所要時間には入りません）を返します。
 
 経路は `POST /v1/route` に地点を順に渡します。
 
@@ -106,7 +106,7 @@ curl -X POST "https://routes.queria.io/v1/route" -H "Authorization: Bearer $QUER
   -d '{"points":[{"latitude":35.6795,"longitude":139.3943},{"latitude":35.6716,"longitude":139.4007}],"mode":"walk"}'
 ```
 
-応答は GeoJSON の Feature で、`geometry` が道に寄せた出発地から目的地までの LineString、`properties` に全体と区間ごと（`legs`）の `minutes`・`distance_m` と、道に寄せた地点（`points`）を返します。地点は出発地・経由地・目的地を合わせて 10 地点まで、区間ごとの所要時間は徒歩 60 分・車 45 分までです。経路と所要時間は道のりをたどるために探索した経路タイルを全部持つので、車 60 分では 110MB ほどになり isolate に収まりません（車 45 分で 70MB）。上限までに着かない区間と、1km 以内に道が無い地点は 404 を返します。`slope`・`walk_speed` は `/v1/matrix` と同じです。経路タイルに道路の名前は無いので、曲がる場所の案内は返しません。
+応答は GeoJSON の Feature で、`geometry` が道に寄せた出発地から目的地までの LineString、`properties` に全体と区間ごと（`legs`）の `minutes`・`distance` と、道に寄せた地点（`points`）を返します。`distance` は道のりの長さ、`points[].snap_distance` は入力地点から道に寄せた地点までの直線距離で、どちらもメートル単位です。区間ごとに 1 回探索するため、出発地・経由地・目的地は合わせて 10 地点までです。区間ごとの所要時間は徒歩 60 分・車 45 分までです。経路と所要時間は道のりをたどるために探索した経路タイルを全部持つので、車 60 分では 110MB ほどになり isolate に収まりません（車 45 分で 70MB）。上限までに着かない区間と、1km 以内に道が無い地点は 404 を返します。`slope`・`walk_speed` は `/v1/matrix` と同じです。経路タイルに道路の名前は無いので、曲がる場所の案内は返しません。
 
 分数の上限は徒歩も車も 60 分です。東京都心（新宿駅）で、data.queria.io の `routes` の経路タイルを Worker と同じ設定で読んで測った結果は次のとおりです（Node.js、`HOLD_MB=8 js/bench/memory.ts`）。
 
@@ -125,7 +125,7 @@ curl -X POST "https://routes.queria.io/v1/route" -H "Authorization: Bearer $QUER
 
 3 つを入れる前は、車 60 分で 100〜113MB でした。Workers の isolate のメモリ（128MB）のうち計算に使う 96MB に収まらなかったので、車は 30 分までにしていました。isolate の中で同時に流す計算は、上の値に（分数 ÷ 上限）² を掛けた見積もりの合計を 96MB までにし、入らない計算は前の計算が終わるまで待ちます。
 
-所要時間の探索は、出発地と目的地の少ない側の地点ごとに 1 回で、1 回の手間は分数とともに増えます。そこで「少ない側の地点数 × `max_minutes`」に上限を置き、徒歩 6,000、車 300 までとしました（車 30 分なら少ない側 10 地点、車 15 分なら 20 地点）。多い側は 1,000 地点までです。同じ条件で測った結果は次のとおりです。地点は正方形の中に格子状に置き、次の探索のために持っておく経路タイルは Worker と同じくアーカイブごとに 24MB までにしています。
+所要時間の探索は、出発地と目的地の少ない側の地点ごとに 1 回で、1 回の手間は分数とともに増えます。そのため、徒歩は「少ない側の地点数 × `max_minutes` × `walk_speed` ÷ 80」を 6,000 まで、車は「少ない側の地点数 × `max_minutes`」を 300 までに制限します（車 30 分なら少ない側 10 地点、車 15 分なら 20 地点）。多い側は 1,000 地点までです。同じ条件で測った結果は次のとおりです。地点は正方形の中に格子状に置き、次の探索のために持っておく経路タイルは Worker と同じくアーカイブごとに 24MB までにしています。
 
 | 条件 | 地点を置いた範囲 | 計算時間 | 読んだ量 | 計算中に持つメモリ |
 |---|---|---|---|---|
