@@ -1,26 +1,15 @@
-// 経路タイルの置き場。Queria の routes データセット (FDL のリポジトリ) の refs/heads/main が指すバージョンの
-// tilesets.tilesets (アーカイブごとに name とアセットの sha256) を読み、PMTiles をアセットから HTTP の Range で読む。
-// 経路タイルを作り直して main が進めば、デプロイなしで読む先が切り替わる
+// 道路網の置き場。R2 のバケットに pnpm index (sdb deploy) が置いた索引 (sdb.config.ts) から、経路タイルを Range で読む。
+// 索引を作り直して使用中のバージョンが進めば、デプロイなしで読む先が切り替わる
 import {
-  assetSource,
-  cachedStore,
-  type DataOrigin,
-  datasetStore,
-  type RangeCache,
-  versionName,
-} from "./api/dataset";
-import { Unavailable } from "./api/errors";
-import {
-  follow,
-  openParquet,
-  readRows,
-  type Store,
-  tableFiles,
-  type Version,
-} from "@queria-io/fdl";
-import { type Network, type NetworkOptions, pmtilesNetwork } from "@queria-io/routes";
+  directoryCache,
+  type Network,
+  type NetworkOptions,
+  pmtilesNetwork,
+} from "@queria-io/routes";
+import { createClient, loadManifest, type Manifest } from "static-db-builder/client";
 
-export const TILES_TABLE = "tilesets.tilesets";
+import { Unavailable } from "./api/errors";
+import { search } from "./sdb.generated";
 
 /** 移動手段ごとの道路網。呼ぶたびに新しく作り、読んだタイルはその計算の間だけ持つ */
 export type Loaded = {
@@ -28,54 +17,87 @@ export type Loaded = {
   network: (mode: string, options?: NetworkOptions) => Network;
 };
 
-/** バージョンの tilesets.tilesets の行 (アーカイブの名前 → アセットの sha256) */
-const archives = async (store: Store, v: Version): Promise<Map<string, string>> => {
-  const files = tableFiles(v, TILES_TABLE);
-  if (!files) throw new Unavailable(`${TILES_TABLE} is missing`);
-  const rows = await Promise.all(
-    files.map(async (f) =>
-      readRows<{ name: string; sha256: string }>(await openParquet(store, f), {
-        columns: ["name", "sha256"],
-      }),
-    ),
-  );
-  // 列が無いと readRows は黙って外すので、ここで断って次のリクエストで読み直す
-  if (rows.flat().some((r) => !r.name || !r.sha256))
-    throw new Unavailable(`${TILES_TABLE} has a row without name or sha256`);
-  return new Map(rows.flat().map((r) => [r.name, r.sha256]));
+/** 拠点の Cache API のうち使う部分 */
+export type RangeCache = Pick<Cache, "match" | "put">;
+type WaitUntil = (p: Promise<unknown>) => void;
+
+/** builds/ の下は中身の sha256 がパスに入り、書き換わらない。拠点に 30 日置く */
+const immutable = (path: string) => path.startsWith("builds/");
+const CACHE_CONTROL = "public, max-age=2592000";
+
+/** 使用中のバージョンをこの間隔で確かめる */
+const MAX_AGE = 60_000;
+
+/** バケットのファイルを読む。書き換わらないものは拠点のキャッシュに置き、ほかの isolate が読み直さないようにする */
+export const bucketFiles = (bucket: R2Bucket, cache?: RangeCache) => {
+  const get = async (path: string, range?: { offset: number; length: number }) => {
+    const found = await bucket.get(path, range && { range }).catch((cause: unknown) => {
+      throw new Unavailable(`cannot read ${path}`, { cause });
+    });
+    return found ? found.arrayBuffer() : null;
+  };
+  const read = async (path: string, range?: { offset: number; length: number }) => {
+    if (!cache || !immutable(path)) return get(path, range);
+    const url = `https://routes.invalid/${path}${range ? `?${range.offset}-${range.length}` : ""}`;
+    const hit = await cache.match(url).catch(() => undefined);
+    if (hit) return hit.arrayBuffer();
+    const data = await get(path, range);
+    if (data)
+      await cache
+        .put(url, new Response(data.slice(0), { headers: { "Cache-Control": CACHE_CONTROL } }))
+        .catch(() => {});
+    return data;
+  };
+  return {
+    files: (path: string) => read(path),
+    range: async (path: string, offset: number, length: number) => {
+      const data = await read(path, { offset, length });
+      if (data?.byteLength !== length) throw new Unavailable(`cannot read ${path}`);
+      return data;
+    },
+  };
 };
 
+/** 応答の source.version: routes-<作った日>-<データセットのバージョンの先頭 8 文字> */
+export const versionName = ({ version, created_at }: Manifest): string =>
+  ["routes", created_at?.slice(0, 10).replaceAll("-", ""), version.slice(0, 8)]
+    .filter(Boolean)
+    .join("-");
+
 /**
- * データセット (handle/name) の main を開き、移動手段の道路網を返す関数を作る。開いたバージョンと
- * アーカイブの一覧は覚えておき、waitUntil で refs を読み直す
+ * バケットの使用中のバージョンを開く。開いたものは isolate の中で使い回し、MAX_AGE を過ぎたら今のものを返しながら
+ * 裏で確かめ直す。読み終えたものだけを共有する (Workers では、ほかのリクエストの読み込みを待てない)
  */
-export const fromDataset = (
-  dataset: string,
-  origin: DataOrigin,
+export const fromBucket = (
+  bucket: R2Bucket,
   cache?: RangeCache,
-): ((waitUntil?: (p: Promise<unknown>) => void) => Promise<Loaded>) => {
-  const remote = datasetStore(dataset, origin);
-  // refs・バージョンのファイル・main.tiles を拠点に置く (冷えた isolate で data.queria.io への往復を順に待たない)
-  const store = cache
-    ? cachedStore(remote, cache, `https://routes.invalid/object/${encodeURI(dataset)}/`)
-    : remote;
-  // tilesets.tilesets を読み終えたものだけを、同じ isolate のほかのリクエストと共有する
-  const followed = follow(store, async (v): Promise<Loaded> => {
-    const byName = await archives(store, v);
+  now: () => number = Date.now,
+): ((waitUntil?: WaitUntil) => Promise<Loaded>) => {
+  const io = bucketFiles(bucket, cache);
+  // アーカイブのヘッダーと索引 (どのタイルがどこにあるか) は計算をまたいで持ち、2 回目から読み直さない
+  const directories = directoryCache();
+  const open = async (manifest: Manifest): Promise<Loaded> => {
+    const { archive } = (await createClient(search, { ...io, manifest })).tilesets;
     return {
-      version: versionName("routes", v),
-      network: (mode: string, networkOptions?: NetworkOptions) =>
-        pmtilesNetwork(
-          (name) => {
-            const sha = byName.get(name);
-            if (!sha) throw new Unavailable(`no archive ${name}`);
-            // アセットの範囲は assetSource だけが拠点に置く (store を通すと 2 か所に置く)
-            return assetSource(remote, sha, cache, "https://routes.invalid/");
-          },
-          mode,
-          networkOptions,
-        ),
+      version: versionName(manifest),
+      network: (mode, options) => pmtilesNetwork(archive, mode, { ...options, directories }),
     };
-  });
-  return async (waitUntil) => (await followed(waitUntil)).value;
+  };
+  let kept: { revision?: string; loaded: Loaded; at: number } | undefined;
+  const refresh = async (): Promise<Loaded> => {
+    const manifest = await loadManifest(search.destination, io.files);
+    const loaded = kept && kept.revision === manifest.revision ? kept.loaded : await open(manifest);
+    kept = { revision: manifest.revision, loaded, at: now() };
+    return loaded;
+  };
+  return async (waitUntil) => {
+    if (!kept) return refresh();
+    if (now() - kept.at > MAX_AGE) {
+      // 確かめ直すのは 1 つのリクエストだけ。読めなければ今のものを使い続け、次の MAX_AGE の後にまた確かめる
+      kept = { ...kept, at: now() };
+      const checked = refresh().catch(() => {});
+      waitUntil?.(checked);
+    }
+    return kept.loaded;
+  };
 };

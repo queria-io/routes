@@ -48,6 +48,10 @@ jobs:
         working-directory: js
       - run: pnpm install --frozen-lockfile
         working-directory: worker
+        env:
+          # static-db-builder is installed from a commit until its next release, and it does not
+          # build in the default store, which is under node_modules. Remove this with the commit
+          npm_config_store_dir: ${{ runner.temp }}/pnpm-store
       - run: pnpm typecheck
         working-directory: worker
       - run: pnpm test
