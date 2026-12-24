@@ -136,7 +136,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         })
         .openapi({
           description:
-            "到達圏。道の所要時間を spacing_m 間隔の格子に置き、道から 60m までは徒歩 (徒歩は walk_speed、車は分速 80m) で広げて、時間内の範囲の輪郭を引いた形。外周は反時計回り、穴は時計回り (RFC 7946)。道が無く届かないときは空の MultiPolygon",
+            "到達圏。道の所要時間を spacing で指定された間隔の格子に置き、道から 60m までは徒歩 (徒歩は walk_speed、車は分速 80m) で広げて、時間内の範囲の輪郭を引いた形。外周は反時計回り、穴は時計回り (RFC 7946)。道が無く届かないときは空の MultiPolygon",
         }),
       properties: z.object({
         mode: z.enum(["walk", "car"]),
@@ -144,7 +144,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         direction: z.enum(["in", "out"]),
         slope: z.boolean().optional().openapi({ description: "徒歩だけ。坂を入れたか" }),
         walk_speed: z.number().optional().openapi({ description: "徒歩だけ。平らな道の分速 (m)" }),
-        spacing_m: z.number().int().openapi({
+        spacing: z.number().int().openapi({
           description: "輪郭を引いた格子の間隔 (メートル)。徒歩は 30、車は 50",
         }),
       }),
@@ -242,7 +242,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
           minutes,
           direction,
           ...(mode === "walk" && { slope, walk_speed }),
-          spacing_m: spacing,
+          spacing,
         },
         source: { dataset: c.env.DATASET, version: loaded.version, attribution: ATTRIBUTION },
       },
@@ -265,8 +265,8 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     .object({
       latitude: z.number(),
       longitude: z.number(),
-      snap_distance_m: z.number().openapi({
-        description: "渡した地点から道に寄せた地点までの直線距離 (m)。所要時間には入らない",
+      snap_distance: z.number().openapi({
+        description: "渡した地点から道に寄せた地点までの直線距離 (メートル)。所要時間には入らない",
       }),
     })
     .nullable()
@@ -304,9 +304,9 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         description:
           "minutes[i][j] は sources[i] から targets[j] までの所要時間 (分、小数 1 桁)。max_minutes までに着かない組と、道に寄せられない地点は null",
       }),
-      distance_m: z.array(z.array(z.number().nullable())).openapi({
+      distance: z.array(z.array(z.number().nullable())).openapi({
         description:
-          "distance_m[i][j] は minutes[i][j] の道のりの長さ (m、整数)。道に寄せた地点から道に沿って測る。minutes が null の組は null",
+          "distance[i][j] は minutes[i][j] の道のりの長さ (メートル、整数)。道に寄せた地点から道に沿って測る。minutes が null の組は null",
       }),
       sources: z.array(Snapped),
       targets: z.array(Snapped),
@@ -322,7 +322,8 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
       "出発地から目的地への道のりの所要時間と長さを、すべての組についてまとめて返す (物件から最寄り駅まで徒歩何分、店舗から競合店まで車で何分など)。",
       "地点は到達圏と同じく最も近い道に寄せ、その道の途中から数える。速さも到達圏と同じ。",
       "例: 不動産の広告の徒歩所要時間 (道路距離 80m を 1 分とし、1 分未満は切り上げ) は、slope: false (walk_speed は既定の 80) で求めた minutes を切り上げる。minutes は小数 1 桁に丸めた値なので、境目の数 m の差は区別できない。",
-      `地点数の上限は、出発地と目的地の少ない側の地点数 × max_minutes が徒歩 ${MATRIX_LIMITS.walk.budget}、車 ${MATRIX_LIMITS.car.budget} まで (車 30 分なら少ない側 ${MATRIX_LIMITS.car.budget / 30} 地点、車 10 分なら ${MATRIX_LIMITS.car.budget / 10} 地点)。多い側は ${MATRIX_LIMITS.walk.points} 地点まで。`,
+      "出発地と目的地の少ない側の地点ごとに 1 回探索し、分数が長いほど探索量が増えるため、地点数と分数の積を制限する。",
+      `徒歩は「少ない側の地点数 × max_minutes × walk_speed ÷ ${TILE_WALK_SPEED}」が ${MATRIX_LIMITS.walk.budget} まで、車は「少ない側の地点数 × max_minutes」が ${MATRIX_LIMITS.car.budget} まで (車 30 分なら少ない側 ${MATRIX_LIMITS.car.budget / 30} 地点、車 10 分なら ${MATRIX_LIMITS.car.budget / 10} 地点)。多い側は ${MATRIX_LIMITS.walk.points} 地点まで。`,
       "回数の上限は 1 回の呼び出しで 1 回と数える。",
     ].join(""),
     request: {
@@ -387,7 +388,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         ? {
             latitude: round(p.lat, 6),
             longitude: round(p.lng, 6),
-            snap_distance_m: Math.round(p.distance),
+            snap_distance: Math.round(p.distance),
           }
         : null;
     return c.json(
@@ -396,7 +397,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         max_minutes: max,
         ...(mode === "walk" && { slope, walk_speed }),
         minutes: m.minutes.map((row) => row.map((t) => (t === null ? null : round(t / scale, 1)))),
-        distance_m: m.distances.map((row) => row.map((d) => (d === null ? null : Math.round(d)))),
+        distance: m.distances.map((row) => row.map((d) => (d === null ? null : Math.round(d)))),
         sources: m.sources.map(snapped),
         targets: m.targets.map(snapped),
         source: { dataset: c.env.DATASET, version: loaded.version, attribution: ATTRIBUTION },
@@ -440,12 +441,12 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         slope: z.boolean().optional().openapi({ description: "徒歩だけ。坂を入れたか" }),
         walk_speed: z.number().optional().openapi({ description: "徒歩だけ。平らな道の分速 (m)" }),
         minutes: z.number().openapi({ description: "所要時間 (分、小数 1 桁)" }),
-        distance_m: z.number().openapi({ description: "道のりの長さ (m)" }),
+        distance: z.number().openapi({ description: "道のりの長さ (メートル)" }),
         legs: z
           .array(
             z.object({
               minutes: z.number(),
-              distance_m: z.number(),
+              distance: z.number().openapi({ description: "区間の道のりの長さ (メートル)" }),
               coordinates: z.number().int().openapi({
                 description:
                   "この区間の点の数。区間の境の点は両方に数え、geometry.coordinates では 1 つにまとめる (経由地を出る道と着く道が違うときは 2 点)",
@@ -466,6 +467,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     description: [
       "出発地から経由地を順に通って目的地まで、最も早く着く道のりの線・長さ・所要時間を返す。",
       "地点は到達圏と同じく最も近い道に寄せ、その道の途中から数える。速さも到達圏・所要時間と同じ。",
+      `区間ごとに 1 回探索するため、出発地・経由地・目的地は合わせて ${ROUTE_POINTS} 地点まで。`,
       `区間ごとの所要時間の上限は徒歩 ${MODES.walk.pathMinutes} 分、車 ${MODES.car.pathMinutes} 分 (徒歩は分速 ${TILE_WALK_SPEED}m のときの値で、分速を変えると上限も変わる) まで。上限までに着かない区間と、近くに道が無い地点は 404 で返す。`,
       "回数の上限は 1 回の呼び出しで 1 回と数える。",
     ].join(""),
@@ -536,10 +538,10 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
           mode,
           ...(mode === "walk" && { slope, walk_speed }),
           minutes: round(sum((leg) => leg.minutes) / scale, 1),
-          distance_m: Math.round(sum((leg) => leg.distance)),
+          distance: Math.round(sum((leg) => leg.distance)),
           legs: legs.map((leg) => ({
             minutes: round(leg.minutes / scale, 1),
-            distance_m: Math.round(leg.distance),
+            distance: Math.round(leg.distance),
             coordinates: leg.coordinates.length,
           })),
           points: r.points.map((p) =>
@@ -547,7 +549,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
               ? {
                   latitude: round(p.lat, 6),
                   longitude: round(p.lng, 6),
-                  snap_distance_m: Math.round(p.distance),
+                  snap_distance: Math.round(p.distance),
                 }
               : null,
           ),
