@@ -4,14 +4,18 @@
     "lib": ["es2024"],
     "module": "esnext",
     "moduleResolution": "bundler",
-    "types": ["@cloudflare/workers-types"],
+    "types": ["node", "@cloudflare/workers-types"],
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
     "isolatedModules": true,
     "resolveJsonModule": true,
     "forceConsistentCasingInFileNames": true,
-    "paths": { "@queria-io/routes": ["../js/src/index.ts"] }
+    "paths": {
+      "@queria-io/routes": ["../js/src/index.ts"],
+      "@queria-io/routes/sdb": ["../js/src/sdb/index.ts"],
+      "@queria-io/routes/sdb/client": ["../js/src/sdb/client.ts"]
+    }
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "sdb.config.ts"]
 }

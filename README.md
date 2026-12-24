@@ -33,6 +33,32 @@ const car = await networks("car");
 
 計算のたびに `pmtilesNetwork` を作り直してタイルを手放すときは、`directoryCache()` の戻り値を `options.directories` に渡すと、アーカイブのヘッダーとディレクトリを使い回します。2 回目の計算からは、それらを読む往復がなくなります。
 
+[static-db-builder](https://github.com/queria-io/static-db-builder)（SDB）を使うと、経路タイルを自分の R2 や S3 などに置き、バージョンを切り替えながら読めます。`sdb.config.ts` の検索に `networks` を指定します。
+
+```ts
+import { networks } from "@queria-io/routes/sdb";
+import { s3 } from "static-db-builder/host/s3";
+import { fdl } from "static-db-builder/source/fdl";
+
+const dataset = "https://data.queria.io/datasets/queria/routes/";
+export default {
+  source: fdl(dataset),
+  schema: "tilesets",
+  select: { tilesets: ["name", "sha256"] },
+  indexes: { tilesets: { network: networks({ assets: `${dataset}assets/` }) } },
+  host: s3({ bucket: "my-bucket", region: "ap-northeast-1" }),
+};
+```
+
+`sdb deploy` が、表の `name` と `sha256` のとおりにアーカイブを取得し、内容を `sha256` と照合してから置きます。`assets` には URL のほか、手元のフォルダも指定できます。アプリでは、生成された `search` を `createClient` に渡して道路網を開きます。
+
+```ts
+const db = await createClient(search, { files, range });
+const area = await isochrone(db.tilesets.network("walk"), { center: { lng: 139.3943, lat: 35.6795 }, minutes: 10 });
+```
+
+`network(profile, options)` の `options` は `pmtilesNetwork` と同じです。アーカイブのヘッダーとディレクトリは SDB の目録（manifest）に入るので、最初の読みからタイルを取得します。
+
 `area` は到達圏の GeoJSON の MultiPolygon（外周は反時計回り、穴は時計回り）です。既定では中心に `minutes` 分以内で着ける範囲（`direction: "in"`）を返し、`direction: "out"` で中心から `minutes` 分以内に行ける範囲を返します。輪郭は `spacing`（既定 30m）間隔の格子から引き、道から `offRoad`（既定 60m）までを徒歩で着ける範囲に含めます。輪郭を計算するときは、探索で読んだタイルを解放してから 1 枚ずつ置き場に読み直すので、置き場に `maxBytes` を置くと計算中のメモリを抑えられます。
 
 `polygonCells(area, deg)` は、`deg` 度四方のマスのうち中心が範囲に入るものを `[floor(lng / deg), floor(lat / deg)]` の組で返します。店などの地点を範囲と突き合わせるときに、マスの番号の比較で済みます。
@@ -88,7 +114,7 @@ curl -H "Authorization: Bearer $QUERIA_API_KEY" \
   "https://routes.queria.io/v1/isochrone?latitude=35.6795&longitude=139.3943&minutes=10&mode=walk"
 ```
 
-応答は GeoJSON の Feature で、`geometry` が到達圏の MultiPolygon、`properties` が条件、`source` が経路タイルのバージョンと出典です。`properties.spacing` は輪郭を引く格子の間隔（徒歩 30 メートル、車 50 メートル）です。仕様は `/docs` と `/openapi.json` にあります。経路タイルは Queria の `routes` データセットの `tilesets.tilesets` が指すアセットを読みます。
+応答は GeoJSON の Feature で、`geometry` が到達圏の MultiPolygon、`properties` が条件、`source` が経路タイルのバージョンと出典です。`properties.spacing` は輪郭を引く格子の間隔（徒歩 30 メートル、車 50 メートル）です。仕様は `/docs` と `/openapi.json` にあります。経路タイルは、Queria の `routes` データセットから R2 に作った索引を読みます（[索引](#索引)）。
 
 到達圏や円の中の人口・世帯・施設と、人口などが目標に届く範囲（限界値商圏）は、analytics.queria.io（[queria-io/analytics](https://github.com/queria-io/analytics)）の `/v1/stats`・`/v1/threshold` が返します。到達圏の応答の `geometry` を、そのまま `POST /v1/stats` の `area` に渡せます。
 
@@ -170,7 +196,7 @@ OSM_PBF=japan-latest.osm.pbf scripts/build.sh
 
 ## セルフホスト
 
-自分の Cloudflare アカウントの Worker として、同じ API（`worker/`）を動かせます。API は、自分の R2 バケットにコピーした経路タイルを読みます。data.queria.io から取るのはコピーするときだけで、API を呼ぶたびには取りません。Node.js・pnpm・[uv](https://docs.astral.sh/uv/) を使います。
+自分の Cloudflare アカウントの Worker として、同じ API（`worker/`）を動かせます。API は、自分の R2 バケットに置いた経路タイルの索引を読みます。data.queria.io から取るのは索引を作るときだけで、API を呼ぶたびには取りません。Node.js 24 と pnpm を使います。
 
 ```bash
 cd js
@@ -178,28 +204,28 @@ pnpm install
 cd ../worker
 pnpm install
 pnpm exec cf auth login
-pnpm exec cf r2 buckets create --name routes-data
+pnpm exec cf r2 buckets create --name routes-index --location-hint apac
 ```
 
-R2 の [API トークン](https://developers.cloudflare.com/r2/api/tokens/)（S3 互換）を作り、環境変数に入れます。
+R2 の [API トークン](https://developers.cloudflare.com/r2/api/tokens/)（S3 互換、バケットの読み書き）を作り、環境変数に入れます。
 
 ```bash
-export AWS_ENDPOINT_URL=https://<アカウント ID>.r2.cloudflarestorage.com
-export AWS_ACCESS_KEY_ID=…
-export AWS_SECRET_ACCESS_KEY=…
+export CLOUDFLARE_ACCOUNT_ID=…
+export R2_ACCESS_KEY_ID=…
+export R2_SECRET_ACCESS_KEY=…
 ```
 
-データをコピーして、デプロイします。
+索引を置いて、デプロイします。
 
 ```bash
-pnpm mirror
+pnpm run index
 pnpm self-host
 ```
 
 `https://routes.<アカウントのサブドメイン>.workers.dev` で API が動きます。設定は [`worker/cloudflare.config.ts`](worker/cloudflare.config.ts) の `self-host` にあります。
 
-- `pnpm mirror` は [`fdl mirror`](https://fdl.queria.io/reference/cli#fdl-mirror) で、経路タイル（`queria/routes`）の今のバージョンを `s3://routes-data/datasets/<データセット>/` にコピーします。data.queria.io への要求は 1 分に 200 回までに間引くので、トークンなしの上限（IP アドレスごとに 1 分 300 回）の中でコピーできます。バケット名を変えるときは `R2_BUCKET` に入れ、`worker/cloudflare.config.ts` の `self-host` の R2 バケット名も合わせます
-- Queria のデータは更新されます。最新のデータにするのは必要なときだけで構いません。そのときは `pnpm mirror` をもう一度実行します。コピー済みのファイルは飛ばすので、新しいファイルだけをコピーします。`pnpm mirror --prune` で、今のバージョンが使わない古いファイルをバケットから消せます
+- `pnpm run index` は、経路タイル（約 1.3GB）を取得して索引を作り、R2 に置きます（[索引](#索引)）。バケット名を変えるときは `R2_INDEX_BUCKET` に入れ、`worker/cloudflare.config.ts` の `INDEX_BUCKET` も合わせます
+- Queria のデータは更新されます。最新のデータにするのは必要なときだけで構いません。そのときは `pnpm run index` をもう一度実行します。Worker のデプロイは要りません
 - データの更新は自分で行います。その代わり、API の呼び出しに Queria への依存も料金もありません
 - API キーの照合と回数の上限は付けていません。外に公開するときは、Cloudflare の WAF のレート制限などで上限をかけます
 - 入力の座標は Queria に送られません。API の呼び出しで Queria に届く通信はありません
@@ -232,7 +258,22 @@ OpenStreetMap から作った経路タイルは ODbL のデータベースです
 
 Cloudflare の Workers Builds が、`production` ブランチへの push で本番（`queria-routes`、https://routes.queria.io）に、`main` への push で stg（`queria-routes-stg`、https://routes.stg.queria.io）にデプロイします。main に入った変更は、main → production の PR を「Create a merge commit」でマージすると本番に出ます。
 
-stg は誰でも呼べますが、stg の Queria で発行した API キーが要ります。キーは stg の Queria で照合します。データは本番と同じ data.queria.io の公開データセットを読みます。手でデプロイするときは`worker/` で `pnpm run deploy`（本番）か `pnpm run deploy:stg`（stg）を実行します。
+stg は誰でも呼べますが、stg の Queria で発行した API キーが要ります。キーは stg の Queria で照合します。道路網は本番と同じ R2 の索引を読みます。手でデプロイするときは`worker/` で `pnpm run deploy`（本番）か `pnpm run deploy:stg`（stg）を実行します。
+
+### 索引
+
+API は、R2 のバケット `routes-index` に置いた経路タイルの索引を読みます。設定は [`worker/sdb.config.ts`](worker/sdb.config.ts) にあります。毎月データセットを作り直したあと、`.github/workflows/index.yml` が次のコマンドを実行します。手で実行するときは、GitHub Actions の「Index」を起動するか、`worker/` で環境変数 `CLOUDFLARE_ACCOUNT_ID`・`R2_ACCESS_KEY_ID`・`R2_SECRET_ACCESS_KEY` を設定して実行します。
+
+```bash
+pnpm run index
+```
+
+このコマンドは、公開中のデータセットから索引を作って R2 に置きます。置いた索引で徒歩と車の計算を試し、結果が範囲に収まれば使用中のバージョンを切り替えます。古い索引は、前のバージョンを残して消します。API は使用中のバージョンを 1 分ごとに確かめるので、Worker のデプロイは要りません。
+
+- 前のバージョンに戻すときは、`pnpm exec sdb versions list` で ID を確かめ、`pnpm exec sdb versions deploy <ID>` を実行します
+- `worker/sdb.config.ts` の検索や列を変えると、`worker/src/sdb.generated.ts` が書き換わり、使用中のバージョンも別になります。生成されたファイルをコミットし、索引を置いてから Worker をデプロイします
+
+手元の開発（`pnpm dev`）も、自分の Cloudflare アカウントの `routes-index` を読みます。
 
 ## リリース
 
