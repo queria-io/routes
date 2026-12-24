@@ -21,8 +21,8 @@ importers:
         specifier: ^4.5.0
         version: 4.5.0
       static-db-builder:
-        specifier: 0.6.0
-        version: 0.6.0(@queria-io/fdl@0.32.0)
+        specifier: github:queria-io/static-db-builder#c06c1e3f80771ca73c6d982e5dab29540cf35b96
+        version: https://codeload.github.com/queria-io/static-db-builder/tar.gz/c06c1e3f80771ca73c6d982e5dab29540cf35b96(@queria-io/fdl@0.32.0)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -1152,8 +1152,9 @@ packages:
   stackback@0.0.2:
     resolution: {integrity: sha512-1XMJE5fQo1jGH6Y/7ebnwPOBEkIEnT4QF32d5R1+VXdXveM0IBMJt8zfaxX1P3QhVwrYe+576+jkANtSS2mBbw==}
 
-  static-db-builder@0.6.0:
-    resolution: {integrity: sha512-+DZjO8wyUHzcaefn7LcrpBqp6yJqPApz4BOcuyvHvV7MwGyPI9BsRQZKXlQ/M7TO+6O0y8mvDdx49GYmmBJ5FA==}
+  static-db-builder@https://codeload.github.com/queria-io/static-db-builder/tar.gz/c06c1e3f80771ca73c6d982e5dab29540cf35b96:
+    resolution: {tarball: https://codeload.github.com/queria-io/static-db-builder/tar.gz/c06c1e3f80771ca73c6d982e5dab29540cf35b96}
+    version: 0.0.0-semantic-release
     hasBin: true
     peerDependencies:
       '@queria-io/fdl': ^0.32.0
@@ -2199,7 +2200,7 @@ snapshots:
 
   stackback@0.0.2: {}
 
-  static-db-builder@0.6.0(@queria-io/fdl@0.32.0):
+  static-db-builder@https://codeload.github.com/queria-io/static-db-builder/tar.gz/c06c1e3f80771ca73c6d982e5dab29540cf35b96(@queria-io/fdl@0.32.0):
     dependencies:
       '@duckdb/node-api': 2.0.0-r.1
       aws4fetch: 1.0.20

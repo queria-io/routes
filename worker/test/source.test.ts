@@ -19,13 +19,13 @@ const manifestOf = (revision: string, version: string): Manifest => ({
   revision,
   created_at: "2026-12-03T05:00:00.000Z",
   engines: {
-    routes: {
+    pmtiles: {
       format: 1,
       metadata: {
         tilesets: {
           logical: LOGICAL,
-          contract: { search: "network" },
-          layout: { archives: { nodes: "", walk: "" } },
+          contract: { archive: { name: "name", metadata: { spec: "routing-tiles/1" } } },
+          layout: { archive: {} },
         },
       },
     },

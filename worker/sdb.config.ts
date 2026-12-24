@@ -2,9 +2,9 @@
 // src/sdb.generated.ts を書き換えたときは、コミットして Worker もデプロイする
 import assert from "node:assert/strict";
 
-import { networks } from "@queria-io/routes/sdb";
-import { isochrone, matrix, polygonCells, route } from "@queria-io/routes";
+import { isochrone, matrix, pmtilesNetworks, polygonCells, route } from "@queria-io/routes";
 import { defineConfig } from "static-db-builder/config";
+import { pmtiles } from "static-db-builder/engine/pmtiles";
 import { r2 } from "static-db-builder/host/r2";
 import { fdl } from "static-db-builder/source/fdl";
 
@@ -26,7 +26,17 @@ export default defineConfig<Rows, unknown>({
   source: fdl(DATASET),
   schema: "tilesets",
   select: { tilesets: ["name", "sha256"] },
-  indexes: { tilesets: { network: networks({ assets: `${DATASET}assets/` }) } },
+  indexes: {
+    tilesets: {
+      // アセットの名前は中身の sha256。metadata はタイルの形式 (docs/spec.md) で、違う形式のタイルを置かない・読まない
+      archive: pmtiles("name", {
+        file: "sha256",
+        from: `${DATASET}assets/`,
+        sha256: "sha256",
+        metadata: { spec: "routing-tiles/1" },
+      }),
+    },
+  },
   host: r2({
     accountId: process.env.CLOUDFLARE_ACCOUNT_ID ?? "",
     bucket: process.env.R2_INDEX_BUCKET ?? "routes-index",
@@ -34,7 +44,8 @@ export default defineConfig<Rows, unknown>({
   }),
   check: {
     // 作った索引と R2 に置いた索引で、API と同じ計算をする。どれかが外れたら使用中のバージョンを切り替えない
-    async expect({ tilesets: { network } }: Database) {
+    async expect({ tilesets }: Database) {
+      const network = pmtilesNetworks(tilesets.archive);
       const ends = { sources: [SHINJUKU], targets: [YOYOGI], maxMinutes: 30 };
       const [walk, flat, car, naha, legs] = await Promise.all([
         matrix(network("walk"), ends),

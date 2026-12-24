@@ -11,11 +11,7 @@
     "isolatedModules": true,
     "resolveJsonModule": true,
     "forceConsistentCasingInFileNames": true,
-    "paths": {
-      "@queria-io/routes": ["../js/src/index.ts"],
-      "@queria-io/routes/sdb": ["../js/src/sdb/index.ts"],
-      "@queria-io/routes/sdb/client": ["../js/src/sdb/client.ts"]
-    }
+    "paths": { "@queria-io/routes": ["../js/src/index.ts"] }
   },
   "include": ["src", "test", "sdb.config.ts"]
 }

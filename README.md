@@ -33,31 +33,12 @@ const car = await networks("car");
 
 計算のたびに `pmtilesNetwork` を作り直してタイルを手放すときは、`directoryCache()` の戻り値を `options.directories` に渡すと、アーカイブのヘッダーとディレクトリを使い回します。2 回目の計算からは、それらを読む往復がなくなります。
 
-[static-db-builder](https://github.com/queria-io/static-db-builder)（SDB）を使うと、経路タイルを自分の R2 や S3 などに置き、バージョンを切り替えながら読めます。`sdb.config.ts` の検索に `networks` を指定します。
-
-```ts
-import { networks } from "@queria-io/routes/sdb";
-import { s3 } from "static-db-builder/host/s3";
-import { fdl } from "static-db-builder/source/fdl";
-
-const dataset = "https://data.queria.io/datasets/queria/routes/";
-export default {
-  source: fdl(dataset),
-  schema: "tilesets",
-  select: { tilesets: ["name", "sha256"] },
-  indexes: { tilesets: { network: networks({ assets: `${dataset}assets/` }) } },
-  host: s3({ bucket: "my-bucket", region: "ap-northeast-1" }),
-};
-```
-
-`sdb deploy` が、表の `name` と `sha256` のとおりにアーカイブを取得し、内容を `sha256` と照合してから置きます。`assets` には URL のほか、手元のフォルダも指定できます。アプリでは、生成された `search` を `createClient` に渡して道路網を開きます。
+経路タイルを自分の R2 や S3 などに置き、バージョンを切り替えながら読むときは、[static-db-builder](https://github.com/queria-io/static-db-builder)（SDB）の `pmtiles()` が使えます。設定の例は [`worker/sdb.config.ts`](worker/sdb.config.ts) にあります。アプリでは、アーカイブを名前で開く関数を `pmtilesNetwork` に渡します。
 
 ```ts
 const db = await createClient(search, { files, range });
-const area = await isochrone(db.tilesets.network("walk"), { center: { lng: 139.3943, lat: 35.6795 }, minutes: 10 });
+const network = pmtilesNetwork(db.tilesets.archive, "walk");
 ```
-
-`network(profile, options)` の `options` は `pmtilesNetwork` と同じです。アーカイブのヘッダーとディレクトリは SDB の目録（manifest）に入るので、最初の読みからタイルを取得します。
 
 `area` は到達圏の GeoJSON の MultiPolygon（外周は反時計回り、穴は時計回り）です。既定では中心に `minutes` 分以内で着ける範囲（`direction: "in"`）を返し、`direction: "out"` で中心から `minutes` 分以内に行ける範囲を返します。輪郭は `spacing`（既定 30m）間隔の格子から引き、道から `offRoad`（既定 60m）までを徒歩で着ける範囲に含めます。輪郭を計算するときは、探索で読んだタイルを解放してから 1 枚ずつ置き場に読み直すので、置き場に `maxBytes` を置くと計算中のメモリを抑えられます。
 

@@ -1,12 +1,21 @@
 // 道路網の置き場。R2 のバケットに pnpm index (sdb deploy) が置いた索引 (sdb.config.ts) から、経路タイルを Range で読む。
 // 索引を作り直して使用中のバージョンが進めば、デプロイなしで読む先が切り替わる
+import {
+  directoryCache,
+  type Network,
+  type NetworkOptions,
+  pmtilesNetwork,
+} from "@queria-io/routes";
 import { createClient, loadManifest, type Manifest } from "static-db-builder/client";
 
 import { Unavailable } from "./api/errors";
-import { type Database, search } from "./sdb.generated";
+import { search } from "./sdb.generated";
 
 /** 移動手段ごとの道路網。呼ぶたびに新しく作り、読んだタイルはその計算の間だけ持つ */
-export type Loaded = { version: string; network: Database["tilesets"]["network"] };
+export type Loaded = {
+  version: string;
+  network: (mode: string, options?: NetworkOptions) => Network;
+};
 
 /** 拠点の Cache API のうち使う部分 */
 export type RangeCache = Pick<Cache, "match" | "put">;
@@ -65,16 +74,19 @@ export const fromBucket = (
   now: () => number = Date.now,
 ): ((waitUntil?: WaitUntil) => Promise<Loaded>) => {
   const io = bucketFiles(bucket, cache);
+  // アーカイブのヘッダーと索引 (どのタイルがどこにあるか) は計算をまたいで持ち、2 回目から読み直さない
+  const directories = directoryCache();
+  const open = async (manifest: Manifest): Promise<Loaded> => {
+    const { archive } = (await createClient(search, { ...io, manifest })).tilesets;
+    return {
+      version: versionName(manifest),
+      network: (mode, options) => pmtilesNetwork(archive, mode, { ...options, directories }),
+    };
+  };
   let kept: { revision?: string; loaded: Loaded; at: number } | undefined;
   const refresh = async (): Promise<Loaded> => {
     const manifest = await loadManifest(search.destination, io.files);
-    const loaded =
-      kept && kept.revision === manifest.revision
-        ? kept.loaded
-        : {
-            version: versionName(manifest),
-            network: (await createClient(search, { ...io, manifest })).tilesets.network,
-          };
+    const loaded = kept && kept.revision === manifest.revision ? kept.loaded : await open(manifest);
     kept = { revision: manifest.revision, loaded, at: now() };
     return loaded;
   };

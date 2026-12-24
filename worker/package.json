@@ -20,7 +20,7 @@
     "@queria-io/routes": "link:../js",
     "hono": "^4.13.14",
     "pmtiles": "^4.5.0",
-    "static-db-builder": "0.6.0",
+    "static-db-builder": "github:queria-io/static-db-builder#c06c1e3f80771ca73c6d982e5dab29540cf35b96",
     "zod": "^4.6.7"
   },
   "devDependencies": {
