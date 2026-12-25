@@ -20,7 +20,7 @@ export const search = {
   indexes: {
     tilesets: pmtiles(columns.tilesets, {"archive":{"name":"name","metadata":{"spec":"routing-tiles/1"}}}),
   },
-  destination: {"host":{"delivery":"versioned","maxFiles":null,"maxFile":1073741824,"range":true,"latencyMs":30},"path":"data","manifest":"manifest.json","pin":{"current":"9a61269e53c4cf9f"}},
+  destination: {"host":{"delivery":"versioned","maxFiles":null,"maxFile":1073741824,"range":true},"path":"data","manifest":"manifest.json","pin":{"current":"9a61269e53c4cf9f"}},
 } as const;
 
 /** Client passed to check.expect and check.answer. */
