@@ -9,6 +9,7 @@ import {
   apiApp,
   ErrorSchema,
   reject,
+  rows,
   SourceSchema,
   waitUntilOf,
 } from "./api/app";
@@ -119,7 +120,16 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
   const isochroneMax = (mode: keyof typeof MODES) => runtime.minutes ?? MODES[mode].maxMinutes;
   /** 経路・所要時間の分数の上限 (経路タイルの上の分) */
   const pathMax = (mode: keyof typeof MODES) => runtime.minutes ?? MODES[mode].pathMinutes;
-  const app = apiApp<{ Bindings: Env }>("routes");
+  // 所要時間は少ない側の地点ごとに 1 回探索するので、少ない側の地点の数を数える
+  const app = apiApp<{ Bindings: Env }>("routes", undefined, {
+    units: {
+      "/v1/matrix": (body) => {
+        const sources = rows(body.sources, MATRIX_LIMITS.walk.points);
+        const targets = rows(body.targets, MATRIX_LIMITS.walk.points);
+        return sources && targets ? Math.min(sources, targets) : undefined;
+      },
+    },
+  });
 
   const Source = SourceSchema;
 
@@ -321,7 +331,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
       "例: 不動産の広告の徒歩所要時間 (道路距離 80m を 1 分とし、1 分未満は切り上げ) は、slope: false (walk_speed は既定の 80) で求めた minutes を切り上げる。minutes は小数 1 桁に丸めた値なので、境目の数 m の差は区別できない。",
       "出発地と目的地の少ない側の地点ごとに 1 回探索し、分数が長いほど探索量が増えるため、地点数と分数の積を制限する。",
       `徒歩は「少ない側の地点数 × max_minutes × walk_speed ÷ ${TILE_WALK_SPEED}」が ${MATRIX_LIMITS.walk.budget} まで、車は「少ない側の地点数 × max_minutes」が ${MATRIX_LIMITS.car.budget} まで (車 30 分なら少ない側 ${MATRIX_LIMITS.car.budget / 30} 地点、車 10 分なら ${MATRIX_LIMITS.car.budget / 10} 地点)。多い側は ${MATRIX_LIMITS.walk.points} 地点まで。`,
-      "回数の上限は 1 回の呼び出しで 1 回と数える。",
+      "月の利用量は少ない側の地点 1 つを 1 回と数える。1 分あたりの回数の上限は 1 回の呼び出しで 1 回と数える。",
     ].join(""),
     request: {
       body: { content: { "application/json": { schema: MatrixRequest } }, required: true },
