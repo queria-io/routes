@@ -12,19 +12,20 @@ import {
   SourceSchema,
   waitUntilOf,
 } from "./api/app";
-import { type DataEnv, dataOriginOf } from "./api/dataset";
 import { Unavailable } from "./api/errors";
 import { isochrone, matrix, route } from "@queria-io/routes";
 
 import { memoryBudget } from "./budget";
-import { fromDataset, type Loaded } from "./source";
+import { fromBucket, type Loaded } from "./source";
 
-/** DATA・DATA_GATEWAY・QUERIA_TOKEN は経路タイルの読み先 (src/api/dataset.ts の DataEnv)、KEYS はキーの照合 */
-export type Env = DataEnv &
-  ApiBindings & {
-    /** 経路タイルのデータセット (handle/name)。data.queria.io/datasets/<DATASET>/ から読む */
-    DATASET: string;
-  };
+/** KEYS はキーの照合 (ApiBindings) */
+export type Env = ApiBindings & {
+  /** 道路網の索引を置いた R2 のバケット (sdb.config.ts) */
+  INDEX: R2Bucket;
+};
+
+/** 索引の元のデータセット。応答の source.dataset */
+const DATASET = "queria/routes";
 
 const API_VERSION = "0.7.0";
 const RATE_LIMIT = "無料のキーは 1 分に 300 回・1 日 5 万回、Pro のキーは 1 分に 3,000 回まで";
@@ -106,14 +107,10 @@ const round = (x: number, digits: number) => Math.round(x * 10 ** digits) / 10 *
 /** 経路タイルを読む。テストでは手元の道路網を渡す */
 export type Load = (env: Env, waitUntil?: (p: Promise<unknown>) => void) => Promise<Loaded>;
 
-/** データセットごとに開いたものを isolate の中で使い回す */
-const opened = new Map<string, ReturnType<typeof fromDataset>>();
-export const fromQueria: Load = (env, waitUntil) => {
-  const { DATASET } = env;
-  const open = opened.get(DATASET) ?? fromDataset(DATASET, dataOriginOf(env), caches.default);
-  opened.set(DATASET, open);
-  return open(waitUntil);
-};
+/** 開いた索引を isolate の中で使い回す */
+let opened: ReturnType<typeof fromBucket> | undefined;
+export const fromIndex: Load = ({ INDEX }, waitUntil) =>
+  (opened ??= fromBucket(INDEX, caches.default))(waitUntil);
 
 export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
   const budget = memoryBudget(runtime.budgetMb);
@@ -244,7 +241,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
           ...(mode === "walk" && { slope, walk_speed }),
           spacing,
         },
-        source: { dataset: c.env.DATASET, version: loaded.version, attribution: ATTRIBUTION },
+        source: { dataset: DATASET, version: loaded.version, attribution: ATTRIBUTION },
       },
       200,
       // URL にキーが入るので、共有のキャッシュには置かせない (停止したキーの答えを返させない)
@@ -400,7 +397,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         distance: m.distances.map((row) => row.map((d) => (d === null ? null : Math.round(d)))),
         sources: m.sources.map(snapped),
         targets: m.targets.map(snapped),
-        source: { dataset: c.env.DATASET, version: loaded.version, attribution: ATTRIBUTION },
+        source: { dataset: DATASET, version: loaded.version, attribution: ATTRIBUTION },
       },
       200,
       { "Cache-Control": "no-store" },
@@ -554,7 +551,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
               : null,
           ),
         },
-        source: { dataset: c.env.DATASET, version: loaded.version, attribution: ATTRIBUTION },
+        source: { dataset: DATASET, version: loaded.version, attribution: ATTRIBUTION },
       },
       200,
       { "Content-Type": "application/geo+json", "Cache-Control": "no-store" },
@@ -613,4 +610,4 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
   return app;
 };
 
-export default makeApp(fromQueria);
+export default makeApp(fromIndex);

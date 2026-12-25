@@ -15,7 +15,7 @@ const { network } = memoryNetwork(
 );
 const load: Load = async () => ({ version: "routes-20261202-abcdef12", network: () => network });
 const app = makeApp(load);
-const env = { DATASET: "queria/routes" };
+const env = {};
 const get = (query: string) => app.request(`/v1/isochrone?${query}`, {}, env);
 
 type Body = {

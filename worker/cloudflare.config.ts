@@ -8,11 +8,9 @@ import { bindings, defineConfig, exports } from "cf/config";
 
 const compatibilityDate = "2025-12-01";
 const entrypoint = "src/index.ts";
-// 経路タイルのデータセット。data.queria.io/datasets/queria/routes/ の refs/heads/main が指すバージョンを読む (src/source.ts)
-const DATASET = bindings.text("queria/routes");
-// data.queria.io は同じゾーンの Worker route なので、fetch ではなくサービスバインディングで呼ぶ。
-// entrypoint の Internal は Queria の API の Worker 用の入口で、トークンなしで公開データを読める
-const DATA_GATEWAY = bindings.worker({ worker: "queria-data-gateway", exportName: "Internal" });
+// 道路網の索引を置いた R2 のバケット (sdb.config.ts)。pnpm index が置く。本番と stg は同じバケットを読む
+const INDEX_BUCKET = "routes-tiles";
+const INDEX = bindings.r2({ name: INDEX_BUCKET });
 // 呼び出しのログ (URL に地点が入る) は残さない
 const observability = {
   enabled: true,
@@ -26,7 +24,6 @@ const deletedExports = { LongRoutes: exports.durableObject({ state: "deleted" })
 export default defineConfig(({ mode }) => {
   switch (mode) {
     // stg のキーの照合は queria-api-keys-stg。
-    // データは本番と同じ data.queria.io の公開データセットを読むだけ (stg のバケットに経路タイルは無い)。
     // workers.dev と preview URL は出さない（入口は stg のドメインだけ）
     case "stg":
       return {
@@ -39,14 +36,12 @@ export default defineConfig(({ mode }) => {
           observability,
           domains: ["routes.stg.queria.io"],
           env: {
-            DATASET,
-            DATA_GATEWAY,
+            INDEX,
             KEYS: bindings.worker({ worker: "queria-api-keys-stg" }),
           },
         },
       };
-    // 経路タイルと 250m メッシュの表は data.queria.io を公開の URL から HTTP の Range で読む。開発では写しを作らずに済ませるため。
-    // 読むのは試した範囲に要る分だけで、上限 (IP ごとに 1 分 300 回のファイルの読み) に当たらない。API キーの照合 (KEYS) は置かない
+    // 索引は自分の Cloudflare アカウントのバケットから読む (手元に 1.3GB の写しを作らない)。API キーの照合 (KEYS) は置かない
     case "development":
       return {
         worker: {
@@ -54,11 +49,10 @@ export default defineConfig(({ mode }) => {
           compatibilityDate,
           entrypoint,
           workersDev: true,
-          env: { DATASET },
+          env: { INDEX: bindings.r2({ name: INDEX_BUCKET, dev: { remote: true } }) },
         },
       };
-    // 経路タイルと 250m メッシュの表は、自分の R2 バケット routes-data の datasets/<データセット>/ を読む。
-    // pnpm mirror で data.queria.io から写す。API キーの照合 (KEYS) は置かない
+    // 索引は pnpm index で自分のバケットに置く。API キーの照合 (KEYS) は置かない
     case "self-host":
       return {
         worker: {
@@ -66,7 +60,7 @@ export default defineConfig(({ mode }) => {
           compatibilityDate,
           entrypoint,
           workersDev: true,
-          env: { DATA: bindings.r2({ name: "routes-data" }), DATASET },
+          env: { INDEX },
         },
       };
     case undefined:
@@ -83,8 +77,7 @@ export default defineConfig(({ mode }) => {
           observability,
           domains: ["routes.queria.io"],
           env: {
-            DATASET,
-            DATA_GATEWAY,
+            INDEX,
             // API キーの照合と回数の上限 (src/api)。queria.io の queria-api-keys
             KEYS: bindings.worker({ worker: "queria-api-keys" }),
           },

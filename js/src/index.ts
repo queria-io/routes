@@ -7,6 +7,7 @@ export { type Direction, type Reached, search, type SearchOptions } from "./sear
 export { snap, type Start } from "./snap.js";
 export {
   CACHED_TILES,
+  directoryCache,
   type Network,
   type NetworkOptions,
   pmtilesNetwork,

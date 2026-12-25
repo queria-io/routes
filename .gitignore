@@ -19,3 +19,6 @@ package-lock.yml
 .fdl/
 # 共通のスクリプト (git clone https://github.com/queria-io/dataset-shared.git shared)
 shared/
+
+# static-db-builder の作業用ファイル
+.sdb/
