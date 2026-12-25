@@ -9,7 +9,7 @@ import { bindings, defineConfig, exports } from "cf/config";
 const compatibilityDate = "2025-12-01";
 const entrypoint = "src/index.ts";
 // 道路網の索引を置いた R2 のバケット (sdb.config.ts)。pnpm index が置く。本番と stg は同じバケットを読む
-const INDEX_BUCKET = "routes-index";
+const INDEX_BUCKET = "routes-tiles";
 const INDEX = bindings.r2({ name: INDEX_BUCKET });
 // 呼び出しのログ (URL に地点が入る) は残さない
 const observability = {
