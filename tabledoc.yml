@@ -42,6 +42,8 @@ spatial_coverage: [JP]
 update_frequency: monthly
 schemas:
   - name: tilesets
-    title: 経路タイル
+    title:
+      ja: 経路タイル
+      en: Routing tiles
 
 synonyms: [到達圏, 等時線, isochrone, 道路ネットワーク, 経路探索]
