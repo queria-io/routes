@@ -39,7 +39,7 @@ export default defineConfig<Rows, unknown>({
   },
   host: r2({
     accountId: process.env.CLOUDFLARE_ACCOUNT_ID ?? "",
-    bucket: process.env.R2_INDEX_BUCKET ?? "routes-index",
+    bucket: process.env.R2_INDEX_BUCKET ?? "routes-tiles",
     latencyMs: 30,
   }),
   check: {

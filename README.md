@@ -185,7 +185,7 @@ pnpm install
 cd ../worker
 pnpm install
 pnpm exec cf auth login
-pnpm exec cf r2 buckets create --name routes-index --location-hint apac
+pnpm exec cf r2 buckets create --name routes-tiles --location-hint apac
 ```
 
 R2 の [API トークン](https://developers.cloudflare.com/r2/api/tokens/)（S3 互換、バケットの読み書き）を作り、環境変数に入れます。
@@ -195,6 +195,8 @@ export CLOUDFLARE_ACCOUNT_ID=…
 export R2_ACCESS_KEY_ID=…
 export R2_SECRET_ACCESS_KEY=…
 ```
+
+バケットは、デプロイの前に作ります。先にデプロイすると場所の指定なしで自動で作られ、同じ名前では後から場所を変えられません。
 
 索引を置いて、デプロイします。
 
@@ -243,7 +245,7 @@ stg は誰でも呼べますが、stg の Queria で発行した API キーが�
 
 ### 索引
 
-API は、R2 のバケット `routes-index` に置いた経路タイルの索引を読みます。設定は [`worker/sdb.config.ts`](worker/sdb.config.ts) にあります。毎月データセットを作り直したあと、`.github/workflows/index.yml` が次のコマンドを実行します。手で実行するときは、GitHub Actions の「Index」を起動するか、`worker/` で環境変数 `CLOUDFLARE_ACCOUNT_ID`・`R2_ACCESS_KEY_ID`・`R2_SECRET_ACCESS_KEY` を設定して実行します。
+API は、R2 のバケット `routes-tiles` に置いた経路タイルの索引を読みます。設定は [`worker/sdb.config.ts`](worker/sdb.config.ts) にあります。毎月データセットを作り直したあと、`.github/workflows/index.yml` が次のコマンドを実行します。手で実行するときは、GitHub Actions の「Index」を起動するか、`worker/` で環境変数 `CLOUDFLARE_ACCOUNT_ID`・`R2_ACCESS_KEY_ID`・`R2_SECRET_ACCESS_KEY` を設定して実行します。
 
 ```bash
 pnpm run index
@@ -254,7 +256,7 @@ pnpm run index
 - 前のバージョンに戻すときは、`pnpm exec sdb versions list` で ID を確かめ、`pnpm exec sdb versions deploy <ID>` を実行します
 - `worker/sdb.config.ts` の検索や列を変えると、`worker/src/sdb.generated.ts` が書き換わり、使用中のバージョンも別になります。生成されたファイルをコミットし、索引を置いてから Worker をデプロイします
 
-手元の開発（`pnpm dev`）も、自分の Cloudflare アカウントの `routes-index` を読みます。
+手元の開発（`pnpm dev`）も、自分の Cloudflare アカウントの `routes-tiles` を読みます。
 
 ## リリース
 
