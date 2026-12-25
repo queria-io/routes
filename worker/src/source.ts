@@ -59,8 +59,8 @@ export const bucketFiles = (bucket: R2Bucket, cache?: RangeCache) => {
 };
 
 /** 応答の source.version: routes-<作った日>-<データセットのバージョンの先頭 8 文字> */
-export const versionName = ({ version, created_at }: Manifest): string =>
-  ["routes", created_at?.slice(0, 10).replaceAll("-", ""), version.slice(0, 8)]
+export const versionName = ({ sourceVersion, sourceCreatedAt }: Manifest): string =>
+  ["routes", sourceCreatedAt?.slice(0, 10).replaceAll("-", ""), sourceVersion.slice(0, 8)]
     .filter(Boolean)
     .join("-");
 
