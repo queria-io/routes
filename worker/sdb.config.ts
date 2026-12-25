@@ -40,7 +40,6 @@ export default defineConfig<Rows, unknown>({
   host: r2({
     accountId: process.env.CLOUDFLARE_ACCOUNT_ID ?? "",
     bucket: process.env.R2_INDEX_BUCKET ?? "routes-tiles",
-    latencyMs: 30,
   }),
   check: {
     // 作った索引と R2 に置いた索引で、API と同じ計算をする。どれかが外れたら使用中のバージョンを切り替えない

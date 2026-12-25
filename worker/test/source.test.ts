@@ -14,10 +14,10 @@ const LOGICAL = {
 };
 
 const manifestOf = (revision: string, version: string): Manifest => ({
-  sdb: 5,
-  version,
+  format: 6,
+  sourceVersion: version,
   revision,
-  created_at: "2026-12-03T05:00:00.000Z",
+  sourceCreatedAt: "2026-12-03T05:00:00.000Z",
   engines: {
     pmtiles: {
       format: 1,
@@ -49,7 +49,10 @@ const memoryBucket = () => {
   } as unknown as R2Bucket;
   const use = (revision: string, version: string) => {
     put(`builds/${revision}/data/manifest.json`, manifestOf(revision, version));
-    put(`current/${CONTRACT}.json`, { versions: [{ version, revision, preload: {} }] });
+    put(`current/${CONTRACT}.json`, {
+      format: 1,
+      versions: [{ sourceVersion: version, revision, preload: {}, percent: 100 }],
+    });
   };
   return { bucket, objects, reads, use };
 };
@@ -130,7 +133,7 @@ describe("fromBucket", () => {
 
 describe("versionName", () => {
   it("作った日が無ければ除く", () => {
-    expect(versionName({ ...manifestOf(FIRST, "01a2a712-16d5"), created_at: null })).toBe(
+    expect(versionName({ ...manifestOf(FIRST, "01a2a712-16d5"), sourceCreatedAt: null })).toBe(
       "routes-01a2a712",
     );
   });
