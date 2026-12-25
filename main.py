@@ -22,6 +22,7 @@ import pyarrow as pa
 from dbt.cli.main import dbtRunner
 
 from routing_build import build, elevation, osm
+from shared.fetch import download
 
 SOURCE_URL = "https://download.geofabrik.de/asia/japan-latest.osm.pbf"
 DATA = Path("data")
@@ -37,8 +38,8 @@ def fetch() -> Path:
     if local:
         return Path(local)
     path = DATA / "japan.osm.pbf"
-    with urllib.request.urlopen(SOURCE_URL) as res, open(path, "wb") as f:
-        shutil.copyfileobj(res, f, 1 << 20)
+    # 接続できないときは 15・30・60・120 秒待って取り直す
+    download(SOURCE_URL, path, retries=4, backoff=15)
     return path
 
 
