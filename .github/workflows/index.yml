@@ -35,6 +35,9 @@ jobs:
         working-directory: js
       - run: pnpm install --frozen-lockfile
         working-directory: worker
+        env:
+          # static-db-builder のコミットを直接入れている間だけ要る (ci.yml と同じ理由)。正式なバージョンに替えたら消す
+          npm_config_store_dir: ${{ runner.temp }}/pnpm-store
       - run: pnpm run index
         working-directory: worker
         env:
