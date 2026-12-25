@@ -37,3 +37,21 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
       R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+
+  # データセットの更新の失敗は sync の中で通知される。ここは索引だけが失敗したとき
+  notify-index-failure:
+    needs: index
+    # 時間切れの結果は cancelled になり failure() では拾えないので、結果を直接見る
+    if: ${{ !cancelled() && needs.index.result != 'success' && needs.index.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULT: ${{ needs.index.result }}
+        run: |
+          [ -n "$WEBHOOK" ] || exit 0
+          jq -n '{embeds: [{title: "Index Failed", url: env.RUN, color: 15158332, fields: [
+            {name: "Repository", value: env.GITHUB_REPOSITORY},
+            {name: "Result", value: env.RESULT}]}]}' |
+            curl -sS --fail -H "Content-Type: application/json" -d @- "$WEBHOOK"
