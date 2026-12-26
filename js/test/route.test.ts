@@ -75,6 +75,21 @@ describe("route", () => {
   });
 });
 
+describe("without a limit of minutes", () => {
+  it("leaves a pair empty when no road joins the points", async () => {
+    // The same road with a gap in the middle
+    const parts = xs.slice(1).flatMap((_, i): [number, number, number][] => (i === 19 ? [] : [[i, i + 1, 75]]));
+    const { network } = memoryNetwork(xs.map(lngAt), xs.map(() => ORIGIN.lat), twoWay(parts));
+    const points = [at(-450), at(820)];
+
+    expect((await route(network, { points, maxMinutes: Infinity })).legs).toEqual([undefined]);
+    expect(await matrix(network, { sources: [points[0]], targets: [points[1]], maxMinutes: Infinity })).toMatchObject({
+      minutes: [[null]],
+      distances: [[null]],
+    });
+  });
+});
+
 describe("a network keeping only the out arcs", () => {
   it("gives the same routes and matrix as the network with both", async () => {
     const { network: out } = memoryNetwork(xs.map(lngAt), xs.map(() => ORIGIN.lat), twoWay(xs.slice(1).map((_, i) => [i, i + 1, 75])), "out");
