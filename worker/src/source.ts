@@ -29,7 +29,12 @@ const CACHE_CONTROL = "public, max-age=2592000";
 const MAX_AGE = 60_000;
 
 /** バケットのファイルを読む。書き換わらないものは拠点のキャッシュに置き、ほかの isolate が読み直さないようにする */
-export const bucketFiles = (bucket: R2Bucket, cache?: RangeCache) => {
+export const bucketFiles = (
+  bucket: R2Bucket,
+  cache?: RangeCache,
+  /** キャッシュに書く処理を渡す。返した Promise は読み取りが待つので、応答を待たせないときは何も返さない */
+  later: (p: Promise<unknown>) => unknown = (p) => p,
+) => {
   const get = async (path: string, range?: { offset: number; length: number }) => {
     const found = await bucket.get(path, range && { range }).catch((cause: unknown) => {
       throw new Unavailable(`cannot read ${path}`, { cause });
@@ -43,9 +48,11 @@ export const bucketFiles = (bucket: R2Bucket, cache?: RangeCache) => {
     if (hit) return hit.arrayBuffer();
     const data = await get(path, range);
     if (data)
-      await cache
-        .put(url, new Response(data.slice(0), { headers: { "Cache-Control": CACHE_CONTROL } }))
-        .catch(() => {});
+      await later(
+        cache
+          .put(url, new Response(data.slice(0), { headers: { "Cache-Control": CACHE_CONTROL } }))
+          .catch(() => {}),
+      );
     return data;
   };
   return {
@@ -72,8 +79,9 @@ export const fromBucket = (
   bucket: R2Bucket,
   cache?: RangeCache,
   now: () => number = Date.now,
+  later?: (p: Promise<unknown>) => unknown,
 ): ((waitUntil?: WaitUntil) => Promise<Loaded>) => {
-  const io = bucketFiles(bucket, cache);
+  const io = bucketFiles(bucket, cache, later);
   // アーカイブのヘッダーと索引 (どのタイルがどこにあるか) は計算をまたいで持ち、2 回目から読み直さない
   const directories = directoryCache();
   const open = async (manifest: Manifest): Promise<Loaded> => {
