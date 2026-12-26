@@ -5,7 +5,11 @@ import { defineConfig } from "vitest/config";
 // @queria-io/routes は ../js のソースを直接読む (npm の @queria-io/routes は dist を指す)
 export default defineConfig({
   resolve: {
-    alias: { "@queria-io/routes": fileURLToPath(new URL("../js/src/index.ts", import.meta.url)) },
+    alias: {
+      "@queria-io/routes": fileURLToPath(new URL("../js/src/index.ts", import.meta.url)),
+      // Worker の中だけにあるモジュール
+      "cloudflare:workers": fileURLToPath(new URL("test/cloudflare-workers.ts", import.meta.url)),
+    },
   },
   test: { include: ["test/**/*.test.ts"] },
 });

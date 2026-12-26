@@ -178,3 +178,21 @@ describe("networks keeping one direction", () => {
     }
   });
 });
+
+describe("reads", () => {
+  it("asks for the nodes and the roads around the start together", async () => {
+    const { network } = memoryNetwork([139.7, 139.701], [35.7, 35.7], twoWay([[0, 1, 60]]));
+    const asked: string[] = [];
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const slow = {
+      nodes: async (t: number) => (asked.push("nodes"), await held, network.nodes(t)),
+      profile: async (t: number) => (asked.push("profile"), await held, network.profile(t)),
+    };
+    const area = isochrone(slow, { center: { lng: 139.7, lat: 35.7 }, minutes: 5 });
+    await Promise.resolve();
+    expect(new Set(asked)).toEqual(new Set(["nodes", "profile"]));
+    release();
+    expect((await area).coordinates.length).toBeGreaterThan(0);
+  });
+});

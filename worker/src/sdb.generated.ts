@@ -24,7 +24,7 @@ export const search = {
   destination: {"host":{"delivery":"versioned","maxFiles":null,"maxFile":1073741824,"range":true},"path":"data","manifest":"manifest.json","pin":{"current":"5db38d7e4f0fb8f1"}},
 } as const;
 
-/** Client passed to check.expect and check.answer. */
+/** Client passed to check.expect and check.compare.answer. */
 export type Database = import("static-db-builder/client").Client<
   typeof search.indexes,
   {}

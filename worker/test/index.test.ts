@@ -328,6 +328,24 @@ const postRoute = (body: unknown) =>
     env,
   );
 
+it("lists in the spec that a body over 1 MiB is refused by /v1/matrix", async () => {
+  const res = await app.request(
+    "/v1/matrix",
+    {
+      method: "POST",
+      body: " ".repeat(1024 * 1024 + 1),
+      headers: { "Content-Type": "application/json" },
+    },
+    env,
+  );
+  const spec = (await (await app.request("/openapi.json", {}, env)).json()) as {
+    paths: Record<string, { post: { responses: object } }>;
+  };
+
+  expect(res.status).toBe(413);
+  expect(spec.paths["/v1/matrix"]?.post.responses).toHaveProperty("413");
+});
+
 describe("POST /v1/route", () => {
   it("rejects an unknown JSON key", async () => {
     const res = await postRoute({ points: [east(0), east(100)], walk_sped: 60 });

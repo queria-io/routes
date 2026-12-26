@@ -3,6 +3,7 @@
 // 範囲の中の人口などの集計は analytics.queria.io (queria-io/analytics) が受ける。
 // 計算は @queria-io/routes で、ブラウザで計算するときと同じコード。この Worker は入口として、キーの照合と
 // 経路タイルの読み先だけを持つ。応答は Queria の API で共通の形 (snake_case・source・{"error":{"code","message"}})
+import { waitUntil as waitUntilNow } from "cloudflare:workers";
 import { createRoute, z } from "@hono/zod-openapi";
 import {
   type ApiBindings,
@@ -111,7 +112,8 @@ export type Load = (env: Env, waitUntil?: (p: Promise<unknown>) => void) => Prom
 /** 開いた索引を isolate の中で使い回す */
 let opened: ReturnType<typeof fromBucket> | undefined;
 export const fromIndex: Load = ({ INDEX }, waitUntil) =>
-  (opened ??= fromBucket(INDEX, caches.default))(waitUntil);
+  // 開いた索引はリクエストをまたいで使うので、キャッシュへの書き込みは、読んでいるリクエストの waitUntil に渡す
+  (opened ??= fromBucket(INDEX, caches.default, Date.now, waitUntilNow))(waitUntil);
 
 export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
   const budget = memoryBudget(runtime.budgetMb);
@@ -341,6 +343,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
       400: error("問い合わせの誤り (unknown parameters を含む)"),
       401: error("API キーが無いか無効"),
       403: error("Origin が登録されていない、キーが停止している"),
+      413: error("本文が 1 MiB を超えた (payload_too_large)"),
       429: error("回数の上限を超えた"),
       500: error("経路タイルを読めない"),
     },

@@ -25,11 +25,29 @@ type WaitUntil = (p: Promise<unknown>) => void;
 const immutable = (path: string) => path.startsWith("builds/");
 const CACHE_CONTROL = "public, max-age=2592000";
 
+/** 置いた中身のバイト数。書き込みの途中で切れたものを、読むときに見分ける */
+const SIZE = "x-size";
+
+/** 拠点のキャッシュから中身を読む。無いか、途中で切れていれば undefined */
+const hitOf = async (
+  cache: Pick<Cache, "match">,
+  url: string,
+): Promise<ArrayBuffer | undefined> => {
+  const hit = await cache.match(url).catch(() => undefined);
+  const data = await hit?.arrayBuffer().catch(() => undefined);
+  return data && hit?.headers.get(SIZE) === String(data.byteLength) ? data : undefined;
+};
+
 /** 使用中のバージョンをこの間隔で確かめる */
 const MAX_AGE = 60_000;
 
 /** バケットのファイルを読む。書き換わらないものは拠点のキャッシュに置き、ほかの isolate が読み直さないようにする */
-export const bucketFiles = (bucket: R2Bucket, cache?: RangeCache) => {
+export const bucketFiles = (
+  bucket: R2Bucket,
+  cache?: RangeCache,
+  /** キャッシュに書く処理を渡す。返した Promise は読み取りが待つので、応答を待たせないときは何も返さない */
+  later: (p: Promise<unknown>) => unknown = (p) => p,
+) => {
   const get = async (path: string, range?: { offset: number; length: number }) => {
     const found = await bucket.get(path, range && { range }).catch((cause: unknown) => {
       throw new Unavailable(`cannot read ${path}`, { cause });
@@ -39,13 +57,13 @@ export const bucketFiles = (bucket: R2Bucket, cache?: RangeCache) => {
   const read = async (path: string, range?: { offset: number; length: number }) => {
     if (!cache || !immutable(path)) return get(path, range);
     const url = `https://routes.invalid/${path}${range ? `?${range.offset}-${range.length}` : ""}`;
-    const hit = await cache.match(url).catch(() => undefined);
-    if (hit) return hit.arrayBuffer();
+    const hit = await hitOf(cache, url);
+    if (hit) return hit;
     const data = await get(path, range);
-    if (data)
-      await cache
-        .put(url, new Response(data.slice(0), { headers: { "Cache-Control": CACHE_CONTROL } }))
-        .catch(() => {});
+    if (data) {
+      const headers = { "Cache-Control": CACHE_CONTROL, [SIZE]: String(data.byteLength) };
+      await later(cache.put(url, new Response(data.slice(0), { headers })).catch(() => {}));
+    }
     return data;
   };
   return {
@@ -72,8 +90,9 @@ export const fromBucket = (
   bucket: R2Bucket,
   cache?: RangeCache,
   now: () => number = Date.now,
+  later?: (p: Promise<unknown>) => unknown,
 ): ((waitUntil?: WaitUntil) => Promise<Loaded>) => {
-  const io = bucketFiles(bucket, cache);
+  const io = bucketFiles(bucket, cache, later);
   // アーカイブのヘッダーと索引 (どのタイルがどこにあるか) は計算をまたいで持ち、2 回目から読み直さない
   const directories = directoryCache();
   const open = async (manifest: Manifest): Promise<Loaded> => {
@@ -85,7 +104,7 @@ export const fromBucket = (
   };
   let kept: { revision?: string; loaded: Loaded; at: number } | undefined;
   const refresh = async (): Promise<Loaded> => {
-    const manifest = await loadManifest(search.destination, io.files);
+    const manifest = await loadManifest(search, io);
     const loaded = kept && kept.revision === manifest.revision ? kept.loaded : await open(manifest);
     kept = { revision: manifest.revision, loaded, at: now() };
     return loaded;
