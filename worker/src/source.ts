@@ -104,7 +104,7 @@ export const fromBucket = (
   };
   let kept: { revision?: string; loaded: Loaded; at: number } | undefined;
   const refresh = async (): Promise<Loaded> => {
-    const manifest = await loadManifest(search.destination, io.files);
+    const manifest = await loadManifest(search, io);
     const loaded = kept && kept.revision === manifest.revision ? kept.loaded : await open(manifest);
     kept = { revision: manifest.revision, loaded, at: now() };
     return loaded;

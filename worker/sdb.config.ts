@@ -23,8 +23,7 @@ const between = (value: number | null | undefined, min: number, max: number, wha
   );
 
 export default defineConfig<Rows, unknown>({
-  source: fdl(DATASET),
-  schema: "tilesets",
+  source: fdl(DATASET, { schema: "tilesets" }),
   select: { tilesets: ["name", "sha256"] },
   indexes: {
     tilesets: {
