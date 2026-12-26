@@ -50,11 +50,43 @@ describe("route", () => {
     expect(back.legs[0]!.coordinates.map(([, lat]) => Math.round((lat - ORIGIN.lat) * 110_574))).toEqual([0, 0, 100, 100, 0, 0]);
   });
 
+  it("takes any road at a junction that a point is snapped to", async () => {
+    // A one-way loop of 220 seconds from (0, 0) to the east and back, and a two-way road from (0, 0) to the south
+    const loop = [
+      { from: 0, to: 1, seconds: 10 },
+      { from: 1, to: 2, seconds: 100 },
+      { from: 2, to: 3, seconds: 100 },
+      { from: 3, to: 0, seconds: 10 },
+    ];
+    const { network } = memoryNetwork([0, 100, 200, 100, 0].map(lngAt), [0, 0, -50, -50, -100].map(latAt), [...loop, ...twoWay([[0, 4, 20]])]);
+    // From the northwest, the nearest point of all three roads is (0, 0) itself
+    for (const y of [2, 4, 6, 8, 10]) {
+      const r = await route(network, { points: [at(-10, y), at(-10, -100), at(-10, y)], maxMinutes: 60 });
+
+      expect(r.legs.map((l) => l!.minutes)).toEqual([expect.closeTo(20 / 60), expect.closeTo(20 / 60)]);
+    }
+  });
+
   it("leaves a leg empty beyond maxMinutes and a point with no road near it", async () => {
     const r = await route(walk, { points: [at(0), at(1500), { lng: 140.5, lat: 36.5 }], maxMinutes: 10 });
 
     expect(r.legs).toEqual([undefined, undefined]);
     expect(r.points[2]).toBeUndefined();
+  });
+});
+
+describe("without a limit of minutes", () => {
+  it("leaves a pair empty when no road joins the points", async () => {
+    // The same road with a gap in the middle
+    const parts = xs.slice(1).flatMap((_, i): [number, number, number][] => (i === 19 ? [] : [[i, i + 1, 75]]));
+    const { network } = memoryNetwork(xs.map(lngAt), xs.map(() => ORIGIN.lat), twoWay(parts));
+    const points = [at(-450), at(820)];
+
+    expect((await route(network, { points, maxMinutes: Infinity })).legs).toEqual([undefined]);
+    expect(await matrix(network, { sources: [points[0]], targets: [points[1]], maxMinutes: Infinity })).toMatchObject({
+      minutes: [[null]],
+      distances: [[null]],
+    });
   });
 });
 
