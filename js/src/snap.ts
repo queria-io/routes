@@ -51,8 +51,8 @@ export interface Start {
 /**
  * Starting points: the center snapped to each of the nearest arcs that allow a start. An arc
  * v → h of w minutes with the snapped point at fraction f is entered at h after (1 - f) w
- * going out, and left from v after f w coming in. The two arcs of a two-way road are one
- * candidate
+ * going out, and left from v after f w coming in. A point at the very start (going out) or end
+ * (coming in) of the arc is on that node too. The two arcs of a two-way road are one candidate
  */
 async function starts(network: Network, center: LngLat, direction: Direction): Promise<Start[]> {
   const tiles = tilesAround(center, START_RADIUS_M);
@@ -128,8 +128,12 @@ async function starts(network: Network, center: LngLat, direction: Direction): P
     }
     const start = byPair.get(pair)!;
     start.arcs.push({ v, h, w, f });
-    const [key, t, end] = direction === "out" ? [h, (1 - f) * w, b] : [v, f * w, a];
-    if (t < (start.origins.get(key) ?? Infinity)) {
+    const out = direction === "out";
+    const ways: [number, number, [number, number]][] = [out ? [h, (1 - f) * w, b] : [v, f * w, a]];
+    // At the very end of a road the point is on the node, where the other roads can be taken too
+    if (f === (out ? 0 : 1)) ways.push(out ? [v, 0, a] : [h, 0, b]);
+    for (const [key, t, end] of ways) {
+      if (t >= (start.origins.get(key) ?? Infinity)) continue;
       start.origins.set(key, t);
       start.ends.push([end[0], end[1], t]);
     }
