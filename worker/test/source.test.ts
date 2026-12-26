@@ -93,6 +93,22 @@ describe("bucketFiles", () => {
     expect(writes).toHaveLength(1);
   });
 
+  it("途中で切れて置かれた中身は使わず、読み直して置き直す", async () => {
+    const { bucket, objects, reads } = memoryBucket();
+    objects.set("builds/x/car.pmtiles", Uint8Array.of(1, 2, 3, 4));
+    const cache = memoryCache();
+    const { range } = bucketFiles(bucket, cache);
+    const read = async () => [...new Uint8Array(await range("builds/x/car.pmtiles", 0, 2))];
+    await read();
+    for (const [url, res] of cache.kept)
+      cache.kept.set(url, new Response(new ArrayBuffer(0), { headers: res.headers }));
+    expect([await read(), await read()]).toEqual([
+      [1, 2],
+      [1, 2],
+    ]);
+    expect(reads).toHaveLength(2);
+  });
+
   it("足りない範囲と読めないファイルは Unavailable にする", async () => {
     const { bucket, objects } = memoryBucket();
     objects.set("builds/x/car.pmtiles", Uint8Array.of(1, 2));
