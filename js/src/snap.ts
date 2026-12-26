@@ -59,13 +59,13 @@ async function starts(network: Network, center: LngLat, direction: Direction): P
   const coords = new Map<number, NodeTile>();
   const graphs = new Map<number, ProfileTile>();
   // The two archives are read together: waiting for the nodes first would take twice as long
-  await Promise.all(
-    tiles.map(async (t) => {
-      const [n, g] = await Promise.all([network.nodes(t), network.profile(t)]);
-      if (n) coords.set(t, n);
-      if (g) graphs.set(t, g);
-    }),
-  );
+  const read = async (t: number) => {
+    const [n, g] = await Promise.all([network.nodes(t), network.profile(t)]);
+    if (n) coords.set(t, n);
+    if (g) graphs.set(t, g);
+  };
+  await Promise.all(tiles.map(read));
+  const near = new Set(tiles);
   const kx = 111_320 * Math.cos((center.lat * Math.PI) / 180);
   const ky = 110_574;
   const lngLat = (key: number): [number, number] | undefined => {
@@ -100,6 +100,13 @@ async function starts(network: Network, center: LngLat, direction: Direction): P
             const ay = (n.lat[v] * E7 - center.lat) * ky;
             const kv = nodeKey(tile, v);
             const kh = headKey(g, tile, s, p);
+            // A long road can end in a tile farther away. That tile holds the road's arc the other way
+            if (near.has(tile) && !tiles.includes(tileOf(kh))) {
+              tiles.push(tileOf(kh));
+              await read(tileOf(kh));
+            }
+            // Of the tiles farther away, only the roads to the tiles near are read whole, both ways
+            if (!near.has(tile) && !near.has(tileOf(kh))) continue;
             const b = lngLat(kh);
             if (!b) continue;
             const a: [number, number] = [n.lon[v] * E7, n.lat[v] * E7];

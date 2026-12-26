@@ -1,4 +1,4 @@
-// A network of one tile, encoded as docs/spec.md describes and read back with the parsers.
+// A network encoded as docs/spec.md describes and read back with the parsers.
 import { tileAt, type Network } from "../src/source";
 import { parseNodeTile, parseProfileTile } from "../src/tiles";
 
@@ -32,13 +32,16 @@ const section = (n: number, arcs: { tail: number; head: number; seconds: number;
   ];
 };
 
-export const encodeProfileTile = (n: number, arcs: Arc[]) => {
+/** A profile tile of nodes 0 .. n - 1. Node n + k is external node k, given as its tile and local number */
+export const encodeProfileTile = (n: number, arcs: Arc[], external: [tile: number, local: number][] = []) => {
   const all = arcs.map((a) => ({ ...a, startable: a.startable ?? true }));
   return bytes([
     magic("QRP1"),
-    u32(0, n, 0),
-    ...section(n, all.map((a) => ({ tail: a.from, head: a.to, seconds: a.seconds, startable: a.startable }))),
-    ...section(n, all.map((a) => ({ tail: a.to, head: a.from, seconds: a.seconds, startable: a.startable }))),
+    u32(0, n, external.length),
+    u32(...external.map(([tile]) => tile)),
+    u32(...external.map(([, local]) => local)),
+    ...section(n, all.filter((a) => a.from < n).map((a) => ({ tail: a.from, head: a.to, seconds: a.seconds, startable: a.startable }))),
+    ...section(n, all.filter((a) => a.to < n).map((a) => ({ tail: a.to, head: a.from, seconds: a.seconds, startable: a.startable }))),
   ]);
 };
 
@@ -49,16 +52,37 @@ export const twoWay = (roads: [number, number, number][]): Arc[] =>
     { from: b, to: a, seconds },
   ]);
 
+/** `tile` is the tile of the first node */
 export function memoryNetwork(lon: number[], lat: number[], arcs: Arc[], keep?: "out" | "in"): { network: Network; tile: number } {
-  const tile = tileAt(lon[0], lat[0]);
-  if (lon.some((x, i) => tileAt(x, lat[i]) !== tile)) throw new Error("fixture nodes must share one tile");
-  const nodes = parseNodeTile(encodeNodeTile(lon, lat));
-  const profile = parseProfileTile(encodeProfileTile(lon.length, arcs), keep);
+  const tileOf = lon.map((x, i) => tileAt(x, lat[i]));
+  const tiles = new Map(
+    [...new Set(tileOf)].map((tile) => {
+      const own = lon.flatMap((_, i) => (tileOf[i] === tile ? [i] : []));
+      const touching = arcs.filter((a) => tileOf[a.from] === tile || tileOf[a.to] === tile);
+      const external = [...new Set(touching.flatMap((a) => [a.from, a.to]))].filter((i) => tileOf[i] !== tile);
+      const numbered = [...own, ...external];
+      const at = (i: number): [number, number] => [tileOf[i], lon.slice(0, i).filter((_, j) => tileOf[j] === tileOf[i]).length];
+      return [
+        tile,
+        {
+          nodes: parseNodeTile(encodeNodeTile(own.map((i) => lon[i]), own.map((i) => lat[i]))),
+          profile: parseProfileTile(
+            encodeProfileTile(
+              own.length,
+              touching.map((a) => ({ ...a, from: numbered.indexOf(a.from), to: numbered.indexOf(a.to) })),
+              external.map(at),
+            ),
+            keep,
+          ),
+        },
+      ] as const;
+    }),
+  );
   return {
-    tile,
+    tile: tileOf[0],
     network: {
-      nodes: async (t) => (t === tile ? nodes : undefined),
-      profile: async (t) => (t === tile ? profile : undefined),
+      nodes: async (t) => tiles.get(t)?.nodes,
+      profile: async (t) => tiles.get(t)?.profile,
     },
   };
 }
