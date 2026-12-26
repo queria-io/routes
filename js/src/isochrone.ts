@@ -19,6 +19,10 @@ export interface IsochroneOptions {
 }
 
 const E7 = 1e-7;
+/** Node tiles asked for ahead of the one whose roads are read. The search has read the profile tiles only */
+const NODES_AHEAD = 4;
+/** A failed read ahead is left to the read that needs the tile, which reads it again */
+const ignore = () => {};
 /** Walking speed off the road (m a minute), the same as the walk profile */
 export const OFF_ROAD_SPEED = 80;
 
@@ -38,7 +42,8 @@ function roads(network: Network, r: Reached, start: Start): (visit: Visit) => Pr
     .sort((a, b) => a - b);
   return async (visit) => {
     for (const [lng, lat, t] of start.ends) visit(...start.point, lng, lat, 0, t);
-    for (const tile of reachedTiles) {
+    for (const [i, tile] of reachedTiles.entries()) {
+      for (const next of reachedTiles.slice(i + 1, i + 1 + NODES_AHEAD)) network.nodes(next).catch(ignore);
       const [g, n] = await Promise.all([network.profile(tile), network.nodes(tile)]);
       const m = r.minutes.get(tile);
       if (!g || !n || !m) continue;
@@ -46,8 +51,8 @@ function roads(network: Network, r: Reached, start: Start): (visit: Visit) => Pr
       // The neighbors' node tiles are read together, not one after another
       const others = [...new Set(g.extTile)];
       const read = await Promise.all(others.map((t) => network.nodes(t)));
-      others.forEach((t, i) => {
-        const nb = read[i];
+      others.forEach((t, j) => {
+        const nb = read[j];
         if (nb) coords.set(t, nb);
       });
       const s = sectionOf(g, r.direction);

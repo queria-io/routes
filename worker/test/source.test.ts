@@ -83,6 +83,16 @@ describe("bucketFiles", () => {
     expect([...cache.kept.keys()]).toEqual(["https://routes.invalid/builds/x/car.pmtiles?1-2"]);
   });
 
+  it("later を渡すと、キャッシュへの書き込みを待たずに返す", async () => {
+    const { bucket, objects } = memoryBucket();
+    objects.set("builds/x/car.pmtiles", Uint8Array.of(1, 2, 3, 4));
+    const cache = { match: async () => undefined, put: () => new Promise<void>(() => {}) };
+    const writes: Promise<unknown>[] = [];
+    const { range } = bucketFiles(bucket, cache, (p) => void writes.push(p));
+    expect([...new Uint8Array(await range("builds/x/car.pmtiles", 0, 2))]).toEqual([1, 2]);
+    expect(writes).toHaveLength(1);
+  });
+
   it("足りない範囲と読めないファイルは Unavailable にする", async () => {
     const { bucket, objects } = memoryBucket();
     objects.set("builds/x/car.pmtiles", Uint8Array.of(1, 2));

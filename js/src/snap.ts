@@ -1,7 +1,7 @@
 import { arcIndex, GRID } from "./arc-index.js";
 import { type Direction, headKey, localOf, nodeKey, reachedCount, search, tileOf } from "./search.js";
 import { type Network, tileAt } from "./source.js";
-import { type NodeTile, sectionOf } from "./tiles.js";
+import { type NodeTile, type ProfileTile, sectionOf } from "./tiles.js";
 
 export interface LngLat {
   lng: number;
@@ -57,10 +57,13 @@ export interface Start {
 async function starts(network: Network, center: LngLat, direction: Direction): Promise<Start[]> {
   const tiles = tilesAround(center, START_RADIUS_M);
   const coords = new Map<number, NodeTile>();
+  const graphs = new Map<number, ProfileTile>();
+  // The two archives are read together: waiting for the nodes first would take twice as long
   await Promise.all(
     tiles.map(async (t) => {
-      const n = await network.nodes(t);
+      const [n, g] = await Promise.all([network.nodes(t), network.profile(t)]);
       if (n) coords.set(t, n);
+      if (g) graphs.set(t, g);
     }),
   );
   const kx = 111_320 * Math.cos((center.lat * Math.PI) / 180);
@@ -77,7 +80,7 @@ async function starts(network: Network, center: LngLat, direction: Direction): P
   for (const radius of SEARCH_RADII_M) {
     found = [];
     for (const tile of tiles) {
-      const g = await network.profile(tile);
+      const g = graphs.get(tile);
       const n = coords.get(tile);
       if (!g || !n) continue;
       // The out arcs v → h, or the in arcs read as h ← v when the tile was read without the out arcs
