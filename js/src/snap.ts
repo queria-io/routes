@@ -51,21 +51,21 @@ export interface Start {
 /**
  * Starting points: the center snapped to each of the nearest arcs that allow a start. An arc
  * v → h of w minutes with the snapped point at fraction f is entered at h after (1 - f) w
- * going out, and left from v after f w coming in. The two arcs of a two-way road are one
- * candidate
+ * going out, and left from v after f w coming in. A point at the very start (going out) or end
+ * (coming in) of the arc is on that node too. The two arcs of a two-way road are one candidate
  */
 async function starts(network: Network, center: LngLat, direction: Direction): Promise<Start[]> {
   const tiles = tilesAround(center, START_RADIUS_M);
   const coords = new Map<number, NodeTile>();
   const graphs = new Map<number, ProfileTile>();
   // The two archives are read together: waiting for the nodes first would take twice as long
-  await Promise.all(
-    tiles.map(async (t) => {
-      const [n, g] = await Promise.all([network.nodes(t), network.profile(t)]);
-      if (n) coords.set(t, n);
-      if (g) graphs.set(t, g);
-    }),
-  );
+  const read = async (t: number) => {
+    const [n, g] = await Promise.all([network.nodes(t), network.profile(t)]);
+    if (n) coords.set(t, n);
+    if (g) graphs.set(t, g);
+  };
+  await Promise.all(tiles.map(read));
+  const near = new Set(tiles);
   const kx = 111_320 * Math.cos((center.lat * Math.PI) / 180);
   const ky = 110_574;
   const lngLat = (key: number): [number, number] | undefined => {
@@ -100,6 +100,13 @@ async function starts(network: Network, center: LngLat, direction: Direction): P
             const ay = (n.lat[v] * E7 - center.lat) * ky;
             const kv = nodeKey(tile, v);
             const kh = headKey(g, tile, s, p);
+            // A long road can end in a tile farther away. That tile holds the road's arc the other way
+            if (near.has(tile) && !tiles.includes(tileOf(kh))) {
+              tiles.push(tileOf(kh));
+              await read(tileOf(kh));
+            }
+            // Of the tiles farther away, only the roads to the tiles near are read whole, both ways
+            if (!near.has(tile) && !near.has(tileOf(kh))) continue;
             const b = lngLat(kh);
             if (!b) continue;
             const a: [number, number] = [n.lon[v] * E7, n.lat[v] * E7];
@@ -128,8 +135,12 @@ async function starts(network: Network, center: LngLat, direction: Direction): P
     }
     const start = byPair.get(pair)!;
     start.arcs.push({ v, h, w, f });
-    const [key, t, end] = direction === "out" ? [h, (1 - f) * w, b] : [v, f * w, a];
-    if (t < (start.origins.get(key) ?? Infinity)) {
+    const out = direction === "out";
+    const ways: [number, number, [number, number]][] = [out ? [h, (1 - f) * w, b] : [v, f * w, a]];
+    // At the very end of a road the point is on the node, where the other roads can be taken too
+    if (f === (out ? 0 : 1)) ways.push(out ? [v, 0, a] : [h, 0, b]);
+    for (const [key, t, end] of ways) {
+      if (t >= (start.origins.get(key) ?? Infinity)) continue;
       start.origins.set(key, t);
       start.ends.push([end[0], end[1], t]);
     }

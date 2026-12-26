@@ -139,10 +139,11 @@ export async function matrix(network: Network, { sources, targets, maxMinutes }:
     }
   }
   const at = (i: number, j: number) => (forward ? rows[i][j] : rows[j][i]);
+  const found = (i: number, j: number) => at(i, j) <= maxMinutes && at(i, j) < Infinity;
   const lengthAt = (i: number, j: number) => (forward ? lengthRows[i][j] : lengthRows[j][i]);
   return {
-    minutes: S.map((_, i) => T.map((_, j) => (at(i, j) <= maxMinutes ? at(i, j) : null))),
-    distances: S.map((_, i) => T.map((_, j) => (at(i, j) <= maxMinutes ? lengthAt(i, j) : null))),
+    minutes: S.map((_, i) => T.map((_, j) => (found(i, j) ? at(i, j) : null))),
+    distances: S.map((_, i) => T.map((_, j) => (found(i, j) ? lengthAt(i, j) : null))),
     sources: S.map(snapped),
     targets: T.map(snapped),
   };

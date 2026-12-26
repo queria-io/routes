@@ -50,6 +50,22 @@ describe("matrix", () => {
     expect(m.sources[1]).toBeUndefined();
   });
 
+  it("snaps to a long road that ends in a tile far from the point", async () => {
+    // The border of two tiles is 0 m. Nodes 50 m apart on both sides, and one 3 km road across the border
+    const border = (Math.floor(((ORIGIN.lng + 180) / 360) * 4096) / 4096) * 360 - 180;
+    const kx = 111_320 * Math.cos((ORIGIN.lat * Math.PI) / 180);
+    const side = Array.from({ length: 35 }, (_, i) => 1500 + i * 50);
+    const nodes = [...side.map((x) => -x).reverse(), ...side];
+    const point = (m: number) => ({ lng: border + m / kx, lat: ORIGIN.lat });
+    const arcs = twoWay(nodes.slice(1).map((x, i) => [i, i + 1, ((x - nodes[i]) / 80) * 60]));
+    const { network } = memoryNetwork(nodes.map((x) => point(x).lng), nodes.map(() => ORIGIN.lat), arcs);
+    // The other end of the road is 2,700 m from the point, past the 1 km where roads are looked for
+    const m = await matrix(network, { sources: [point(-1200)], targets: [point(-1600), point(1600)], maxMinutes: 60 });
+
+    expect(m.sources[0]!.distance).toBeLessThan(1);
+    expect(m.minutes[0]).toEqual([expect.closeTo(400 / 80, 2), expect.closeTo(2800 / 80, 2)]);
+  });
+
   it("follows one-way roads", async () => {
     // A one-way road eastward, and a slow two-way road back
     const lon = [0, 100, 200, 0, 200].map(lngAt);

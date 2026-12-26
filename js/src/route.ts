@@ -50,7 +50,7 @@ async function leg(network: Network, a: Start, b: Start, maxMinutes: number): Pr
       return best <= t;
     },
   });
-  if (best > maxMinutes) return undefined;
+  if (best > maxMinutes || best === Infinity) return undefined;
   if (last === undefined) {
     const coordinates = dedupe([a.point, b.point]);
     return { minutes: best, distance: lengthOf(coordinates), coordinates };
