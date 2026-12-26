@@ -141,6 +141,9 @@ export const apiApp = <E extends Env & { Bindings: ApiBindings }>(
     // Hono throws 400 when the body is not JSON, before validation
     if (err instanceof HTTPException && err.status === 400)
       return fail("invalid_request", "Cannot read the request body as JSON");
+    // zod-openapi throws 415 when the Content-Type of the body is not one the route takes
+    if (err instanceof HTTPException && err.status === 415)
+      return fail("invalid_request", "Send the request body with Content-Type: application/json");
     console.error(err);
     return fail("internal", err instanceof Unavailable ? "Cannot read the data" : "Server error");
   });

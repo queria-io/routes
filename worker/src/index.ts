@@ -343,6 +343,7 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
       400: error("問い合わせの誤り (unknown parameters を含む)"),
       401: error("API キーが無いか無効"),
       403: error("Origin が登録されていない、キーが停止している"),
+      413: error("本文が 1 MiB を超えた (payload_too_large)"),
       429: error("回数の上限を超えた"),
       500: error("経路タイルを読めない"),
     },

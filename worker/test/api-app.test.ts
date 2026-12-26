@@ -132,6 +132,24 @@ describe("unknown parameters", () => {
       {},
     );
 
+  it.each(["text/plain;charset=UTF-8", "application/x-www-form-urlencoded"])(
+    "answers a body sent as %s with invalid_request",
+    async (type) => {
+      const res = await app.request(
+        "/v1/items",
+        { method: "POST", headers: { "Content-Type": type }, body: "{}" },
+        {},
+      );
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error: {
+          code: "invalid_request",
+          message: "Send the request body with Content-Type: application/json",
+        },
+      });
+    },
+  );
+
   it("allows shared queries on their routes even without a query schema", async () => {
     expect((await app.request("/v1/suggest?key=qa_q&session=abc_1234", {}, {})).status).toBe(200);
     expect((await post({}, "?key=qa_q")).status).toBe(200);
