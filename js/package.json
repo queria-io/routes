@@ -37,7 +37,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@queria-io/fdl": "^0.22.1",
+    "@queria-io/fdl": "^0.33.1",
     "pmtiles": "^4.5.0"
   },
   "devDependencies": {

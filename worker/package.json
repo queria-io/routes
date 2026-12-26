@@ -20,13 +20,13 @@
     "@queria-io/routes": "link:../js",
     "hono": "^4.13.14",
     "pmtiles": "^4.5.0",
-    "static-db-builder": "0.15.0",
+    "static-db-builder": "github:queria-io/static-db-builder#af19ead875e7d8ce367b3e8d844a07aaaaa85117",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.3",
     "@cloudflare/workers-types": "^5.20261014.1",
-    "@queria-io/fdl": "^0.32.0",
+    "@queria-io/fdl": "^0.33.1",
     "@types/node": "^22.10.0",
     "cf": "1.1.0",
     "oxfmt": "^0.73.0",

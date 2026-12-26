@@ -6,10 +6,10 @@ import { type Network, type NetworkOptions, pmtilesNetworks } from "./source.js"
 export const TILES_TABLE = "tilesets.tilesets";
 
 /**
- * The archives of a routing dataset published with FDL: archive name (`nodes`, `walk`...) to the
- * key of its asset in the store. `rev` is a version ID, a tag or a branch (default: HEAD)
+ * The archives of a routing dataset published with FDL v2: archive name (`nodes`, `walk`...) to the
+ * key of its asset in the store. `rev` is a version number, a range such as "^2", or a commit ID (default: latest)
  */
-export async function datasetArchives(store: Store, rev = "HEAD"): Promise<Map<string, string>> {
+export async function datasetArchives(store: Store, rev = "latest"): Promise<Map<string, string>> {
   const version = await open(store, rev);
   const files = tableFiles(version, TILES_TABLE);
   if (!files) throw new Error(`the dataset has no ${TILES_TABLE} table`);
@@ -35,7 +35,7 @@ export const storeSource = (store: Store, key: string): Source => ({
  */
 export function datasetNetworks(
   store: Store,
-  rev = "HEAD",
+  rev = "latest",
   options?: NetworkOptions,
 ): (profile: string) => Promise<Network> {
   let opened: Promise<(profile: string) => Network> | undefined;
@@ -54,5 +54,5 @@ export function datasetNetworks(
 }
 
 /** The network of one profile of a routing dataset (see datasetNetworks) */
-export const datasetNetwork = (store: Store, profile: string, rev = "HEAD"): Promise<Network> =>
+export const datasetNetwork = (store: Store, profile: string, rev = "latest"): Promise<Network> =>
   datasetNetworks(store, rev)(profile);
