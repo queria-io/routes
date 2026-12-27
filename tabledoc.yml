@@ -13,13 +13,22 @@ description:
 
     Source: © OpenStreetMap contributors (ODbL 1.0), Geospatial Information Authority of Japan (elevation tiles). Processed by Queria.
 topics:
-  - 道路網
-  - 到達圏
-  - 経路探索
-  - 地図
-  - GIS
-  - PMTiles
-  - OpenStreetMap
+  ja:
+    - 道路網
+    - 到達圏
+    - 経路探索
+    - 地図
+    - GIS
+    - PMTiles
+    - OpenStreetMap
+  en:
+    - road networks
+    - isochrones
+    - routing
+    - maps
+    - GIS
+    - PMTiles
+    - OpenStreetMap
 language: ja
 licenses:
   - ODbL-1.0
