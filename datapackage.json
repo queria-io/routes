@@ -1,0 +1,75 @@
+{
+  "name": "routes",
+  "title": {
+    "ja": "経路タイル",
+    "en": "Routing tiles"
+  },
+  "description": {
+    "ja": "日本の道路網を地図タイルに分けた経路タイル（PMTiles）です。徒歩・車で、ある地点から何分で行けるか（到達圏）を、ブラウザやサーバーレス環境で計算するために使います。毎月、OpenStreetMap の日本の抽出から作り直しています。\n\n出典：© OpenStreetMap contributors（ODbL 1.0）、国土地理院（標高タイル）。Queria が加工したものです。",
+    "en": "Routing tiles (PMTiles) that divide Japan's road network into map tiles. They are used to calculate, in a browser or a serverless environment, how far you can travel on foot or by car from a point within a given time (isochrones). The dataset is rebuilt every month from the Japan extract of OpenStreetMap.\n\nSource: © OpenStreetMap contributors (ODbL 1.0), Geospatial Information Authority of Japan (elevation tiles). Processed by Queria."
+  },
+  "topics": {
+    "ja": [
+      "道路網",
+      "到達圏",
+      "経路探索",
+      "地図",
+      "GIS",
+      "PMTiles",
+      "OpenStreetMap"
+    ],
+    "en": [
+      "road networks",
+      "isochrones",
+      "routing",
+      "maps",
+      "GIS",
+      "PMTiles",
+      "OpenStreetMap"
+    ]
+  },
+  "language": "ja",
+  "licenses": [
+    "ODbL-1.0"
+  ],
+  "sources": [
+    {
+      "id": "osm",
+      "title": "OpenStreetMap（Geofabrik の日本の抽出）",
+      "url": "https://download.geofabrik.de/asia/japan.html"
+    },
+    {
+      "id": "gsi_dem",
+      "title": "国土地理院 標高タイル（DEM10B、Queria の elevation データセット）",
+      "url": "https://maps.gsi.go.jp/development/ichiran.html"
+    }
+  ],
+  "contributors": [
+    {
+      "id": "osm",
+      "title": "OpenStreetMap contributors",
+      "url": "https://www.openstreetmap.org/copyright",
+      "roles": [
+        "rightsHolder"
+      ]
+    }
+  ],
+  "spatial_coverage": [
+    "JP"
+  ],
+  "update_frequency": "monthly",
+  "synonyms": [
+    "到達圏",
+    "等時線",
+    "isochrone",
+    "道路ネットワーク",
+    "経路探索"
+  ],
+  "$schema": "https://fdl.queria.io/schemas/dataset/v1.json",
+  "fdl:id": "01a2b0f5-bed7-7b56-ac2e-5b7ed1fd4cdc",
+  "repository": "https://github.com/queria-io/routes",
+  "fdl:dbt": {
+    "manifest": "target/manifest.json",
+    "sql": true
+  }
+}

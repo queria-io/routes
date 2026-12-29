@@ -1,4 +1,5 @@
-$schema: https://tabledoc.queria.io/schemas/table/v1.json
+$schema: https://fdl.queria.io/schemas/table/v1.json
+table: tilesets.tilesets
 title:
   ja: 経路タイル
   en: Routing tiles
