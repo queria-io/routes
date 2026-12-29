@@ -7,7 +7,7 @@
 - `build/`: OpenStreetMap の抽出（`.osm.pbf`）から経路タイルを作る Python のスクリプト
 - `js/`: 経路タイルを読んで到達圏を計算する TypeScript のライブラリ（npm `@queria-io/routes`）
 - `worker/`: 到達圏・所要時間・経路の API（`routes.queria.io/v1/isochrone`・`/v1/matrix`・`/v1/route`）。Cloudflare Workers で `js/` のライブラリを呼ぶ。自分の Cloudflare アカウントでも動かせる（[セルフホスト](#セルフホスト)）
-- 直下: 日本の経路タイルを Queria のデータセット `routes` として公開するビルド（`main.py`・`models/`・`tabledoc.yml`）。毎月 `.github/workflows/sync.yml` が OpenStreetMap の日本の抽出から作り直す
+- 直下: 日本の経路タイルを Queria のデータセット `routes` として公開するビルド（`main.py`・`models/`・`datapackage.json`）。毎月 `.github/workflows/sync.yml` が OpenStreetMap の日本の抽出から作り直す
 
 ## 使い方
 
