@@ -205,9 +205,13 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
         description: "到達圏",
       },
       400: error("問い合わせの誤り (unknown parameters を含む)"),
-      401: error("API キーが無いか無効"),
-      403: error("Origin が登録されていない、キーが停止している"),
-      429: error("回数の上限を超えた"),
+      401: error("API キーが無いか無効 (invalid_key)。有効期限が切れている (key_expired)"),
+      403: error(
+        "Origin が登録されていない (origin_not_allowed)、キーが停止している (key_suspended)、キーでこの API を許可していない (api_not_allowed)",
+      ),
+      429: error(
+        "回数の上限を超えた (rate_limited)。アカウントの月間枠を使い切ったときは quota_exceeded。Retry-After に次に呼べるまでの秒数",
+      ),
       500: error("経路タイルを読めない"),
     },
   });
@@ -341,10 +345,14 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     responses: {
       200: { content: { "application/json": { schema: Matrix } }, description: "所要時間" },
       400: error("問い合わせの誤り (unknown parameters を含む)"),
-      401: error("API キーが無いか無効"),
-      403: error("Origin が登録されていない、キーが停止している"),
+      401: error("API キーが無いか無効 (invalid_key)。有効期限が切れている (key_expired)"),
+      403: error(
+        "Origin が登録されていない (origin_not_allowed)、キーが停止している (key_suspended)、キーでこの API を許可していない (api_not_allowed)",
+      ),
       413: error("本文が 1 MiB を超えた (payload_too_large)"),
-      429: error("回数の上限を超えた"),
+      429: error(
+        "回数の上限を超えた (rate_limited)。アカウントの月間枠を使い切ったときは quota_exceeded。Retry-After に次に呼べるまでの秒数",
+      ),
       500: error("経路タイルを読めない"),
     },
   });
@@ -487,10 +495,14 @@ export const makeApp = (load: Load, runtime: Runtime = WORKER) => {
     responses: {
       200: { content: { "application/geo+json": { schema: RouteFeature } }, description: "経路" },
       400: error("問い合わせの誤り (unknown parameters を含む)"),
-      401: error("API キーが無いか無効"),
-      403: error("Origin が登録されていない、キーが停止している"),
+      401: error("API キーが無いか無効 (invalid_key)。有効期限が切れている (key_expired)"),
+      403: error(
+        "Origin が登録されていない (origin_not_allowed)、キーが停止している (key_suspended)、キーでこの API を許可していない (api_not_allowed)",
+      ),
       404: error("上限の分数までに着かない区間がある、または近くに道が無い地点がある"),
-      429: error("回数の上限を超えた"),
+      429: error(
+        "回数の上限を超えた (rate_limited)。アカウントの月間枠を使い切ったときは quota_exceeded。Retry-After に次に呼べるまでの秒数",
+      ),
       500: error("経路タイルを読めない"),
     },
   });
