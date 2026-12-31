@@ -2,16 +2,14 @@
 // src/sdb.generated.ts を書き換えたときは、コミットして Worker もデプロイする
 import assert from "node:assert/strict";
 
-import { fdlSource } from "@queria-io/fdl-files/sdb";
-import { describeSource } from "static-db-builder/build";
 import { isochrone, matrix, pmtilesNetworks, polygonCells, route } from "@queria-io/routes";
 import { defineConfig } from "static-db-builder/config";
 import { pmtiles } from "static-db-builder/engine/pmtiles";
 import { r2 } from "static-db-builder/host/r2";
+import { fdl } from "static-db-builder/source/fdl";
 
 import type { Database, Rows } from "./src/sdb.generated";
 
-const fdl = fdlSource(describeSource);
 const DATASET = "https://data.queria.io/datasets/queria/routes/";
 
 const SHINJUKU = { lng: 139.7006, lat: 35.6896 };
