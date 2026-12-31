@@ -15,4 +15,4 @@ export {
   tileAt,
 } from "./source.js";
 export { type NodeTile, parseNodeTile, parseProfileTile, type ProfileTile } from "./tiles.js";
-export { datasetArchives, datasetNetwork, datasetNetworks, storeSource, TILES_TABLE } from "./fdl.js";
+export { httpStore, type Store, datasetArchives, datasetNetwork, datasetNetworks, storeSource, TILES_TABLE } from "./fdl.js";

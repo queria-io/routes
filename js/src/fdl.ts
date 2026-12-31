@@ -1,4 +1,5 @@
-import { open, openParquet, readRows, type Store, tableFiles } from "@queria-io/fdl";
+import { open, openParquet, readRows, type Store, tableFiles } from "@queria-io/fdl-files";
+export { httpStore, type Store } from "@queria-io/fdl-files";
 import type { Source } from "pmtiles";
 import { type Network, type NetworkOptions, pmtilesNetworks } from "./source.js";
 
@@ -10,7 +11,7 @@ export const TILES_TABLE = "tilesets.tilesets";
  * key of its asset in the store. `rev` is a version number, a range such as "^2", or a commit ID (default: latest)
  */
 export async function datasetArchives(store: Store, rev = "latest"): Promise<Map<string, string>> {
-  const version = await open(store, rev);
+  const version = await open(store, rev, [TILES_TABLE]);
   const files = tableFiles(version, TILES_TABLE);
   if (!files) throw new Error(`the dataset has no ${TILES_TABLE} table`);
   const rows = await Promise.all(

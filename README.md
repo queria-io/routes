@@ -21,8 +21,7 @@ const area = await isochrone(network, { center: { lng: 139.3943, lat: 35.6795 },
 Queria のデータセット `routes` の経路タイルは、名前（`tilesets.tilesets` の `name`）でアセットを取得して読めます。
 
 ```ts
-import { httpStore } from "@queria-io/fdl";
-import { datasetNetworks, isochrone } from "@queria-io/routes";
+import { httpStore, datasetNetworks, isochrone } from "@queria-io/routes";
 
 const networks = datasetNetworks(httpStore("https://data.queria.io/datasets/queria/routes/"));
 const walk = await networks("walk");

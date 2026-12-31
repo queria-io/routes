@@ -3,8 +3,7 @@
 // keeps them in the Cache API; the memory counts the tiles the network and the search hold.
 // Usage: node --expose-gc --import tsx bench/memory.ts MINUTES [car|walk] [SPACING_M] [out|both]
 // HOLD_MB: bytes of tiles the network holds for each archive (unlimited by default; the Worker uses 8)
-import { httpStore } from "@queria-io/fdl";
-import { datasetNetworks, isochrone } from "../src/index";
+import { httpStore, datasetNetworks, isochrone } from "../src/index";
 
 const [minutes, mode = "car", spacing = mode === "car" ? 50 : 30, keep = "out"] = [
   Number(process.argv[2]),
@@ -29,7 +28,7 @@ const store: typeof http = {
 };
 const options = { maxBytes: hold, ...(keep === "out" && { direction: "out" as const }) };
 const run = async () =>
-  isochrone(await datasetNetworks(store, "HEAD", options)(mode), { center, minutes, spacing, direction: "out" });
+  isochrone(await datasetNetworks(store, "latest", options)(mode), { center, minutes, spacing, direction: "out" });
 // Fetch the bytes once
 await run();
 const used = () => process.memoryUsage().heapUsed + process.memoryUsage().arrayBuffers;
