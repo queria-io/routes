@@ -25,8 +25,8 @@ importers:
         version: 4.5.0
     devDependencies:
       '@queria-io/fdl-files':
-        specifier: github:queria-io/fdl-js#6ca48e753c28718ca4e9fb50f44d0ea71e04c801&path:/packages/files
-        version: https://codeload.github.com/queria-io/fdl-js/tar.gz/6ca48e753c28718ca4e9fb50f44d0ea71e04c801#path:/packages/files
+        specifier: github:queria-io/fdl-js#7fdf3fc38797b4d6d0f4bbdcd43cc370d183d520&path:/packages/files
+        version: https://codeload.github.com/queria-io/fdl-js/tar.gz/7fdf3fc38797b4d6d0f4bbdcd43cc370d183d520#path:/packages/files
       '@types/node':
         specifier: ^22.10.0
         version: 22.20.7
@@ -204,8 +204,8 @@ packages:
   '@oxc-project/types@0.160.0':
     resolution: {integrity: sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA==}
 
-  '@queria-io/fdl-files@https://codeload.github.com/queria-io/fdl-js/tar.gz/6ca48e753c28718ca4e9fb50f44d0ea71e04c801#path:/packages/files':
-    resolution: {path: /packages/files, tarball: https://codeload.github.com/queria-io/fdl-js/tar.gz/6ca48e753c28718ca4e9fb50f44d0ea71e04c801}
+  '@queria-io/fdl-files@https://codeload.github.com/queria-io/fdl-js/tar.gz/7fdf3fc38797b4d6d0f4bbdcd43cc370d183d520#path:/packages/files':
+    resolution: {path: /packages/files, tarball: https://codeload.github.com/queria-io/fdl-js/tar.gz/7fdf3fc38797b4d6d0f4bbdcd43cc370d183d520}
     version: 0.0.0
 
   '@queria-io/fdl@0.37.0':
@@ -751,7 +751,7 @@ snapshots:
 
   '@oxc-project/types@0.160.0': {}
 
-  '@queria-io/fdl-files@https://codeload.github.com/queria-io/fdl-js/tar.gz/6ca48e753c28718ca4e9fb50f44d0ea71e04c801#path:/packages/files':
+  '@queria-io/fdl-files@https://codeload.github.com/queria-io/fdl-js/tar.gz/7fdf3fc38797b4d6d0f4bbdcd43cc370d183d520#path:/packages/files':
     dependencies:
       '@queria-io/fdl': 0.37.0
       fzstd: 0.1.1

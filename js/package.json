@@ -48,7 +48,7 @@
     "tsx": "^4.23.0",
     "typescript": "^5.7.4",
     "vitest": "^4.1.0",
-    "@queria-io/fdl-files": "github:queria-io/fdl-js#6ca48e753c28718ca4e9fb50f44d0ea71e04c801&path:/packages/files"
+    "@queria-io/fdl-files": "github:queria-io/fdl-js#7fdf3fc38797b4d6d0f4bbdcd43cc370d183d520&path:/packages/files"
   },
   "packageManager": "pnpm@10.17.1"
 }
