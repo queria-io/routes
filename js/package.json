@@ -31,16 +31,16 @@
     "access": "public"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json && node scripts/include-reader.mjs",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && node scripts/build-snapshot.mjs && node scripts/test-snapshot.mjs",
     "prepack": "pnpm build && cp ../README.md ../LICENSE.md .",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@queria-io/fdl": "0.37.0",
+    "fzstd": "0.1.1",
     "hyparquet": "1.35.4",
     "icebird": "0.10.10",
-    "fzstd": "^0.1.1",
     "pmtiles": "^4.5.0"
   },
   "devDependencies": {
@@ -48,7 +48,7 @@
     "tsx": "^4.23.0",
     "typescript": "^5.7.4",
     "vitest": "^4.1.0",
-    "@queria-io/fdl-files": "github:queria-io/fdl-js#b2f291fa18f61d5a624dfcd2745e4bf780774d04&path:/packages/files"
+    "esbuild": "0.28.2"
   },
   "packageManager": "pnpm@10.17.1"
 }
