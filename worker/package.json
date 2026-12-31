@@ -26,7 +26,7 @@
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.0.3",
     "@cloudflare/workers-types": "^5.20261014.1",
-    "@queria-io/fdl-files": "github:queria-io/fdl-js#7fdf3fc38797b4d6d0f4bbdcd43cc370d183d520&path:/packages/files",
+    "@queria-io/fdl-files": "github:queria-io/fdl-js#b2f291fa18f61d5a624dfcd2745e4bf780774d04&path:/packages/files",
     "@types/node": "^22.10.0",
     "cf": "1.1.0",
     "oxfmt": "^0.73.0",
