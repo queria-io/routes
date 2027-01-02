@@ -144,7 +144,7 @@ export const apiApp = <E extends Env & { Bindings: ApiBindings }>(
     // zod-openapi throws 415 when the Content-Type of the body is not one the route takes
     if (err instanceof HTTPException && err.status === 415)
       return fail("invalid_request", "Send the request body with Content-Type: application/json");
-    console.error(err);
+    console.error(err instanceof Unavailable ? "api: data unavailable" : "api: internal error");
     return fail("internal", err instanceof Unavailable ? "Cannot read the data" : "Server error");
   });
   app.notFound(() => fail("not_found", "No such endpoint"));
