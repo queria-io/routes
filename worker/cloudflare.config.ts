@@ -15,6 +15,7 @@ const INDEX = bindings.r2({ name: INDEX_BUCKET });
 const observability = {
   enabled: true,
   headSamplingRate: 1,
+  redactQueryString: true,
   logs: { invocationLogs: false },
   issues: { enabled: true },
 };
