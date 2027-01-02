@@ -2,23 +2,25 @@
 // The old fixture has only the delete Parquet. The new one has only the Puffin vector.
 import { expect, it } from "vitest";
 import objects from "./fdl-objects.json";
+import { modern } from "./modern";
 import { datasetArchives, type Store } from "../src/index";
-it.each(["old", "new"] as const)(
+it.each(["old", "new", "modern"] as const)(
   "reads %s inventory and excludes the deleted row",
   async (kind) => {
-    const files = new Map(
-      Object.entries(objects[kind]).map(([key, value]) => [
+    const fixture = new Map<string, Uint8Array>(
+      Object.entries(objects[kind === "old" ? "old" : "new"]).map(([key, value]) => [
         key,
         Uint8Array.from(atob(value), (c) => c.charCodeAt(0)),
       ]),
     );
+    const files = kind === "modern" ? await modern(fixture) : fixture;
     const store: Store = {
       text: async (key) => (files.has(key) ? new TextDecoder().decode(files.get(key)) : null),
       size: async (key) => files.get(key)?.length ?? null,
       range: async (key, offset, length) => {
         const bytes = files.get(key);
         if (!bytes) throw Error(key);
-        return bytes.slice(offset, offset + length).buffer;
+        return new Uint8Array(bytes.slice(offset, offset + length)).buffer;
       },
     };
     const archives = await datasetArchives(store, "1.0.0");

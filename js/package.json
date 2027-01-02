@@ -37,7 +37,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@queria-io/fdl": "0.37.0",
+    "@queria-io/fdl": "0.42.0",
     "fzstd": "0.1.1",
     "hyparquet": "1.35.4",
     "icebird": "0.10.10",
